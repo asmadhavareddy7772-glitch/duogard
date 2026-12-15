@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { apiRequest, formatTimestamp } from "../services/api";
 import { webSerial } from "../services/webSerial";
@@ -14,9 +14,11 @@ export default function DuressRegistrationPage() {
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
   const [pendingAlias, setPendingAlias] = useState("Secret Alias");
+  const lastEnrollTsRef = useRef(0);
 
   useEffect(() => {
     const unsub = webSerial.subscribe((snap) => {
+      console.debug("[DuoGuard React] Event received by React (DuressReg):", snap.deviceState);
       setSerialSnap(snap);
       if (snap.connected) {
         const cap = snap.status.capacity || 300;
@@ -30,7 +32,8 @@ export default function DuressRegistrationPage() {
         if (avail.length && (!selectedSlot || occSet.has(Number(selectedSlot)))) {
           setSelectedSlot(String(avail[0]));
         }
-        if (snap.enrollResult && snap.enrollResult.role === "SECRET") {
+        if (snap.enrollResult && snap.enrollResult.role === "SECRET" && snap.enrollResult.ts !== lastEnrollTsRef.current) {
+          lastEnrollTsRef.current = snap.enrollResult.ts;
           if (snap.enrollResult.ok) {
             if (pendingAlias) webSerial.setSlotName(snap.enrollResult.finger_id, pendingAlias);
             setMsg(snap.enrollResult.message || `Secret fingerprint #${snap.enrollResult.finger_id} stored.`);
@@ -164,7 +167,7 @@ export default function DuressRegistrationPage() {
       <div className={`alert ${(serialSnap.connected && serialSnap.status.sensor_connected) || cloudOnline ? "alert-success" : "alert-warning"} py-2 small`}>
         {serialSnap.connected ? (
           <>
-            <strong>USB Offline Connected:</strong> Sensor {serialSnap.status.sensor_connected ? "Connected & Ready" : "Disconnected"} |{" "}
+            <strong>USB Connected ({serialSnap.deviceState}):</strong> {serialSnap.deviceMessage} |{" "}
             Capacity: {slots.capacity} | Occupied: {slots.occupied_slots?.length || 0}
           </>
         ) : cloudOnline ? (
@@ -217,7 +220,7 @@ export default function DuressRegistrationPage() {
 
         {serialSnap.enrollProgress && serialSnap.enrollProgress.role === "SECRET" && (
           <div className="mt-3 p-3 rounded bg-black bg-opacity-25 border border-danger-subtle small">
-            <div><strong>Slot #{serialSnap.enrollProgress.finger_id}</strong> — <span className="text-warning">{serialSnap.enrollProgress.step}</span></div>
+            <div><strong>Slot #{serialSnap.enrollProgress.finger_id}</strong> — <span className="text-warning">{serialSnap.deviceState}</span></div>
             <div className="text-light mt-1">{serialSnap.enrollProgress.message}</div>
           </div>
         )}

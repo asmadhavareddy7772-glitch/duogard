@@ -10,17 +10,17 @@ function describeHardwareStatus(serialSnap, live, networkErr) {
     if (!serialSnap.status.sensor_connected) {
       return {
         mode: "USB",
-        badgeClass: "bg-danger",
-        label: "Sensor Disconnected (USB)",
-        detail: "NodeMCU connected over USB, but AS608 sensor did not respond (check 3.3V, GND, D6 RX, D5 TX).",
+        badgeClass: serialSnap.deviceState === "SENSOR_INITIALIZING" || serialSnap.deviceState === "CONNECTED" ? "bg-info text-dark" : "bg-danger",
+        label: serialSnap.deviceState || "SENSOR_ERROR",
+        detail: serialSnap.deviceMessage || "NodeMCU connected over USB, checking AS608 sensor (D6 RX, D5 TX, 3.3V, GND).",
         canScan: false,
       };
     }
     return {
       mode: "USB",
       badgeClass: "bg-success",
-      label: "Sensor Connected & Ready (USB)",
-      detail: `Offline USB active • ${serialSnap.status.occupied?.length || 0}/${serialSnap.status.capacity || 300} sensor templates`,
+      label: serialSnap.deviceState || "WAITING_FOR_FINGER",
+      detail: `USB Serial 115200 active • ${serialSnap.status.occupied?.length || 0}/${serialSnap.status.capacity || 300} sensor templates`,
       canScan: true,
     };
   }
@@ -99,12 +99,39 @@ export default function LockerTerminalPage({ portalTitle = "BIOMETRIC LOCKER SCA
 
   useEffect(() => {
     const unsub = webSerial.subscribe((snap) => {
+      console.debug("[DuoGuard React] Event received by React (Locker):", snap.deviceState);
       setSerialSnap(snap);
-      if (snap.connected && snap.scanStage === "FINGER_DETECTED") {
-        setLockerState("SCANNING");
-        setHeadline("FINGER DETECTED");
-        setDetectionLabel("Finger detected — verifying...");
-        setStatusMsg("Hold steady while the AS608 matches your fingerprint...");
+      if (snap.connected) {
+        if (snap.deviceState === "SENSOR_INITIALIZING" || snap.deviceState === "CONNECTED") {
+          setDetectionLabel(snap.deviceState);
+          setStatusMsg(snap.deviceMessage || "Initializing AS608 fingerprint sensor...");
+        } else if (snap.deviceState === "SENSOR_ERROR") {
+          setLockerState("LOCKED");
+          setHeadline("SENSOR_ERROR");
+          setDetectionLabel("SENSOR_ERROR");
+          setStatusMsg(snap.deviceMessage || "AS608 communication error.");
+        } else if (snap.deviceState === "FINGER_DETECTED") {
+          setLockerState("SCANNING");
+          setHeadline("FINGER_DETECTED");
+          setDetectionLabel("FINGER_DETECTED");
+          setStatusMsg("Finger detected on AS608 — preparing capture...");
+        } else if (snap.deviceState === "CAPTURING") {
+          setLockerState("SCANNING");
+          setHeadline("CAPTURING");
+          setDetectionLabel("CAPTURING");
+          setStatusMsg(snap.deviceMessage || "Capturing fingerprint image...");
+        } else if (snap.deviceState === "VERIFYING") {
+          setLockerState("SCANNING");
+          setHeadline("VERIFYING");
+          setDetectionLabel("VERIFYING");
+          setStatusMsg("Verifying fingerprint against AS608 templates...");
+        } else if (snap.deviceState === "WAITING_FOR_FINGER") {
+          const recentlyFinished = snap.lastScanResult && Date.now() - snap.lastScanResult.ts < 3000;
+          if (!recentlyFinished) {
+            setDetectionLabel("WAITING_FOR_FINGER");
+            setStatusMsg("AS608 ready — place your finger on the sensor.");
+          }
+        }
       }
       if (snap.lastScanResult && snap.lastScanResult.ts !== lastSerialTsRef.current) {
         lastSerialTsRef.current = snap.lastScanResult.ts;
@@ -112,16 +139,22 @@ export default function LockerTerminalPage({ portalTitle = "BIOMETRIC LOCKER SCA
         if (r.unlocked) {
           setUserName(r.user_name || "Authorized User");
           setHeadline(r.headline || "ACCESS GRANTED");
-          setDetectionLabel("Finger successfully identified");
+          setDetectionLabel("FINGER_MATCHED");
           setVerificationBadge(`Slot #${r.finger_id} Verified`);
           setStatusMsg(r.message || "Fingerprint Recognized");
           setLockerState("OPEN");
-        } else if (r.result === "INVALID" || r.result === "UNASSIGNED") {
-          setHeadline("INVALID FINGERPRINT");
-          setDetectionLabel("Finger not registered");
+        } else if (r.result === "INVALID") {
+          setHeadline("UNKNOWN_FINGER");
+          setDetectionLabel("UNKNOWN_FINGER");
           setVerificationBadge("Unregistered Fingerprint");
           setStatusMsg("Invalid Fingerprint");
           setLockerState("DENIED");
+        } else if (r.result === "UNASSIGNED") {
+          setHeadline("FINGER_MATCHED");
+          setDetectionLabel(`FINGER_MATCHED (Slot #${r.finger_id})`);
+          setVerificationBadge(`Slot #${r.finger_id} Unassigned`);
+          setStatusMsg(r.message || `Matched Slot #${r.finger_id}.`);
+          setLockerState("LOCKED");
         } else {
           setHeadline("DUOGUARD");
           setDetectionLabel("Verification incomplete");

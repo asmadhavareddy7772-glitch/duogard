@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { apiRequest, formatTimestamp } from "../services/api";
 import { webSerial } from "../services/webSerial";
@@ -18,9 +18,11 @@ export default function NormalRegistrationPage() {
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
   const [pendingName, setPendingName] = useState("User");
+  const lastEnrollTsRef = useRef(0);
 
   useEffect(() => {
     const unsub = webSerial.subscribe((snap) => {
+      console.debug("[DuoGuard React] Event received by React (NormalReg):", snap.deviceState);
       setSerialSnap(snap);
       if (snap.connected) {
         const cap = snap.status.capacity || 300;
@@ -34,7 +36,8 @@ export default function NormalRegistrationPage() {
         if (avail.length && (!selectedSlot || occSet.has(Number(selectedSlot)))) {
           setSelectedSlot(String(avail[0]));
         }
-        if (snap.enrollResult && snap.enrollResult.role === "NORMAL") {
+        if (snap.enrollResult && snap.enrollResult.role === "NORMAL" && snap.enrollResult.ts !== lastEnrollTsRef.current) {
+          lastEnrollTsRef.current = snap.enrollResult.ts;
           if (snap.enrollResult.ok) {
             if (pendingName) webSerial.setSlotName(snap.enrollResult.finger_id, pendingName);
             setMsg(snap.enrollResult.message || `Normal fingerprint #${snap.enrollResult.finger_id} saved.`);
@@ -223,7 +226,7 @@ export default function NormalRegistrationPage() {
       <div className={`alert ${(serialSnap.connected && serialSnap.status.sensor_connected) || cloudOnline ? "alert-success" : "alert-warning"} py-2 small`}>
         {serialSnap.connected ? (
           <>
-            <strong>USB Offline Connected:</strong> Sensor {serialSnap.status.sensor_connected ? "Connected & Ready" : "Disconnected"} |{" "}
+            <strong>USB Connected ({serialSnap.deviceState}):</strong> {serialSnap.deviceMessage} |{" "}
             Capacity: {slots.capacity} | Occupied: {slots.occupied_slots?.length || 0}
           </>
         ) : cloudOnline ? (
@@ -299,9 +302,12 @@ export default function NormalRegistrationPage() {
           </form>
         )}
 
+        {serialSnap.connected && serialSnap.error && (
+          <div className="alert alert-danger py-2 mt-2 mb-0 small">{serialSnap.error}</div>
+        )}
         {serialSnap.enrollProgress && serialSnap.enrollProgress.role === "NORMAL" && (
           <div className="mt-3 p-3 rounded bg-black bg-opacity-25 border border-info-subtle small">
-            <div><strong>Slot #{serialSnap.enrollProgress.finger_id}</strong> — <span className="text-info">{serialSnap.enrollProgress.step}</span></div>
+            <div><strong>Slot #{serialSnap.enrollProgress.finger_id}</strong> — <span className="text-info">{serialSnap.deviceState}</span></div>
             <div className="text-light mt-1">{serialSnap.enrollProgress.message}</div>
           </div>
         )}
