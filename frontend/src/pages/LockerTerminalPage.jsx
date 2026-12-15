@@ -311,6 +311,7 @@ export default function LockerTerminalPage({ portalTitle = "BIOMETRIC LOCKER SCA
 
   useEffect(() => {
     fetchLiveStatus();
+    requestBrowserLocation(true);
     const healthTimer = setInterval(fetchLiveStatus, 1200);
     return () => {
       clearInterval(healthTimer);
