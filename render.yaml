@@ -10,7 +10,7 @@ services:
       - key: FLASK_ENV
         value: production
       - key: REQUIRE_ADMIN_LOGIN
-        value: "true"
+        value: "false"
       - key: SERIAL_BRIDGE_ENABLED
         value: "false"
       - key: UDP_DISCOVERY_ENABLED

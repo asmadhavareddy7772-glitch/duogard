@@ -384,6 +384,9 @@ def seed_defaults(app, db_session) -> None:
                         created_at=now_iso,
                     )
                 )
+            elif pwd:
+                exists.password_hash = generate_password_hash(pwd)
+                exists.is_active = True
 
         dev_id = app.config["DEFAULT_DEVICE_ID"]
         device = db_session.scalar(select(Device).where(Device.device_id == dev_id))
