@@ -30,7 +30,7 @@
 #define FP_BAUD_RATE           57600
 #define OLED_SDA_PIN           D2
 #define OLED_SCL_PIN           D1
-#define ENABLE_TEST_EVENT_CMD  1
+#define ENABLE_TEST_EVENT_CMD  0
 
 static const uint8_t ROLE_NONE   = 0;
 static const uint8_t ROLE_NORMAL = 1;
