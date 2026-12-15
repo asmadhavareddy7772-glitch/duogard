@@ -5,10 +5,8 @@ import { apiRequest, setToken } from "../services/api";
 export default function AdminLayout({ title, subtitle, children }) {
   const navigate = useNavigate();
 
-  const handleLogout = async () => {
-    await apiRequest("/api/auth/logout", { method: "POST", authArea: "admin" });
-    setToken("admin", "");
-    navigate("/admin/login");
+  const handleBackHome = () => {
+    navigate("/");
   };
 
   return (
@@ -54,8 +52,8 @@ export default function AdminLayout({ title, subtitle, children }) {
           <Link to="/duress-portal" className="dg-nav-link">
             <i className="bi bi-incognito text-danger" /> Secret Registration
           </Link>
-          <button onClick={handleLogout} className="btn btn-outline-danger btn-sm w-100 mt-2">
-            <i className="bi bi-power me-1" /> Sign Out
+          <button onClick={handleBackHome} className="btn btn-outline-secondary btn-sm w-100 mt-2">
+            <i className="bi bi-house-door me-1" /> Back to Home
           </button>
         </div>
       </aside>
