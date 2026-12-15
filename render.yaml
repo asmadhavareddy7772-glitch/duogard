@@ -1,0 +1,74 @@
+services:
+  - type: web
+    name: duoguard-backend
+    runtime: python
+    plan: free
+    buildCommand: pip install -r backend/requirements.txt
+    startCommand: gunicorn backend.app:app --bind 0.0.0.0:$PORT --workers 2
+    healthCheckPath: /api/health
+    envVars:
+      - key: FLASK_ENV
+        value: production
+      - key: REQUIRE_ADMIN_LOGIN
+        value: "true"
+      - key: SERIAL_BRIDGE_ENABLED
+        value: "false"
+      - key: UDP_DISCOVERY_ENABLED
+        value: "false"
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: duoguard-db
+          property: connectionString
+      - key: CORS_ORIGINS
+        value: https://asmadhavareddy7772-glitch.github.io
+      - key: SESSION_COOKIE_SECURE
+        value: "true"
+      - key: SESSION_COOKIE_SAMESITE
+        value: None
+      - key: DEFAULT_SOC_ADMIN_USERNAME
+        value: admin
+      - key: DEFAULT_SOC_ADMIN_PASSWORD
+        sync: false
+      - key: DEFAULT_NORMAL_ADMIN_USERNAME
+        value: normal_admin
+      - key: DEFAULT_NORMAL_ADMIN_PASSWORD
+        sync: false
+      - key: DEFAULT_DURESS_ADMIN_USERNAME
+        value: duress_admin
+      - key: DEFAULT_DURESS_ADMIN_PASSWORD
+        sync: false
+      - key: DEFAULT_DEVICE_ID
+        value: duoguard-locker-01
+      - key: DEFAULT_DEVICE_SECRET
+        sync: false
+      - key: ALERT_SMS_TO
+        value: "+919441282219"
+      - key: ALERT_EMAIL_TO
+        value: resivedalertinformation@gmail.com
+      - key: SMS_PROVIDER
+        value: twilio
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false
+      - key: TWILIO_FROM_NUMBER
+        sync: false
+      - key: SMTP_HOST
+        value: smtp.gmail.com
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USE_TLS
+        value: "true"
+      - key: SMTP_USERNAME
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+
+databases:
+  - name: duoguard-db
+    plan: free
+    databaseName: duoguard
+    user: duoguard
+
