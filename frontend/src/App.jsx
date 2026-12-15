@@ -35,6 +35,7 @@ export default function App() {
               redirectTo="/normal-portal"
               accentClass="text-success"
               icon="bi-person-check"
+              defaultUsername="normal_admin"
             />
           }
         />
@@ -51,6 +52,7 @@ export default function App() {
               redirectTo="/duress-portal"
               accentClass="text-danger"
               icon="bi-incognito"
+              defaultUsername="duress_admin"
             />
           }
         />
@@ -68,6 +70,7 @@ export default function App() {
               redirectTo="/admin/dashboard"
               accentClass="text-info"
               icon="bi-shield-lock"
+              defaultUsername="admin"
             />
           }
         />

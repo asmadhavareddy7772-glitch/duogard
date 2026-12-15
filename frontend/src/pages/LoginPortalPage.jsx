@@ -10,9 +10,10 @@ export default function LoginPortalPage({
   redirectTo,
   accentClass = "text-info",
   icon = "bi-shield-lock",
+  defaultUsername = "",
 }) {
   const navigate = useNavigate();
-  const [username, setUsername] = useState("");
+  const [username, setUsername] = useState(defaultUsername);
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);

@@ -33,13 +33,14 @@ export default function AdminDashboardPage() {
   }, []);
 
   const usb = serialSnap.connected;
+  const hasStats = Boolean(backendOnline && stats);
   const cards = [
-    { label: "Registered Users", val: usb ? (serialSnap.status.normal_slots?.length || 0) : (stats?.total_users ?? 0), color: "text-white" },
-    { label: "Normal Fingerprints", val: usb ? (serialSnap.status.normal_slots?.length || 0) : (stats?.total_normal_fingerprints ?? 0), color: "text-success" },
-    { label: "Duress Fingerprints", val: usb ? (serialSnap.status.secret_slots?.length || 0) : (stats?.total_duress_fingerprints ?? 0), color: "text-danger" },
-    { label: "Successful Accesses", val: usb ? (serialSnap.status.counts?.normal || 0) : (stats?.successful_locker_access ?? 0), color: "text-info" },
-    { label: "Invalid Attempts", val: usb ? (serialSnap.status.counts?.invalid || 0) : (stats?.invalid_fingerprint_attempts ?? 0), color: "text-warning" },
-    { label: "Total Duress Alerts", val: usb ? (serialSnap.status.counts?.secret || 0) : (stats?.total_duress_alerts ?? 0), color: "text-danger" },
+    { label: "Registered Users", val: hasStats ? stats.total_users : (serialSnap.status.normal_slots?.length || 0), color: "text-white" },
+    { label: "Normal Fingerprints", val: hasStats ? stats.total_normal_fingerprints : (serialSnap.status.normal_slots?.length || 0), color: "text-success" },
+    { label: "Duress Fingerprints", val: hasStats ? stats.total_duress_fingerprints : (serialSnap.status.secret_slots?.length || 0), color: "text-danger" },
+    { label: "Successful Accesses", val: hasStats ? stats.successful_locker_access : (serialSnap.status.counts?.normal || 0), color: "text-info" },
+    { label: "Invalid Attempts", val: hasStats ? stats.invalid_fingerprint_attempts : (serialSnap.status.counts?.invalid || 0), color: "text-warning" },
+    { label: "Total Duress Alerts", val: hasStats ? stats.total_duress_alerts : (serialSnap.status.counts?.secret || 0), color: "text-danger" },
   ];
 
   const sensorOk = usb ? serialSnap.status.sensor_connected : stats?.system_health?.sensor_status === "CONNECTED";
@@ -74,7 +75,7 @@ export default function AdminDashboardPage() {
             )}
             <Link to="/admin/devices" className="btn btn-outline-info btn-sm">Monitor Devices</Link>
             <Link to="/admin/incidents" className="btn btn-outline-danger btn-sm">
-              Review Alerts ({usb ? (serialSnap.incidents?.length || 0) : (stats?.new_duress_alerts ?? 0)})
+              Review Alerts ({hasStats ? (stats.new_duress_alerts ?? 0) : (serialSnap.incidents?.length || 0)})
             </Link>
           </div>
         </div>
@@ -122,16 +123,16 @@ export default function AdminDashboardPage() {
           <div className="col-md-3">
             <div className="p-2 rounded bg-black bg-opacity-25 border border-secondary-subtle">
               <div className="text-secondary">Storage / Database</div>
-              <div className={usb || (backendOnline && stats?.system_health?.database_status === "CONNECTED") ? "text-success fw-bold" : "text-danger fw-bold"}>
-                {usb ? "EEPROM + Browser Storage" : backendOnline && stats?.system_health?.database_status === "CONNECTED" ? "Connected" : "Offline / Error"}
+              <div className={(backendOnline && stats?.system_health?.database_status === "CONNECTED") || usb ? "text-success fw-bold" : "text-danger fw-bold"}>
+                {backendOnline && stats?.system_health?.database_status === "CONNECTED" ? "PostgreSQL / SQLite Connected" : usb ? "EEPROM + Browser Storage" : "Offline / Error"}
               </div>
             </div>
           </div>
           <div className="col-md-3">
             <div className="p-2 rounded bg-black bg-opacity-25 border border-secondary-subtle">
               <div className="text-secondary">Locker State</div>
-              <div className={(usb ? lastScanEv?.unlocked : stats?.system_health?.locker_status === "UNLOCKED") ? "text-success fw-bold" : "text-info fw-bold"}>
-                {(usb ? lastScanEv?.unlocked : stats?.system_health?.locker_status === "UNLOCKED") ? "Unlocked" : "Locked"}
+              <div className={(hasStats ? stats?.system_health?.locker_status === "UNLOCKED" : lastScanEv?.unlocked) ? "text-success fw-bold" : "text-info fw-bold"}>
+                {(hasStats ? stats?.system_health?.locker_status === "UNLOCKED" : lastScanEv?.unlocked) ? "Unlocked" : "Locked"}
               </div>
             </div>
           </div>
@@ -145,12 +146,10 @@ export default function AdminDashboardPage() {
             <div className="p-2 rounded bg-black bg-opacity-25 border border-secondary-subtle">
               <div className="text-secondary">Last Fingerprint Scan</div>
               <div className="text-light">
-                {usb
-                  ? lastScanEv
-                    ? `${lastScanEv.result} (${formatTimestamp(lastScanEv.created_at)})`
-                    : "None yet"
-                  : stats?.system_health?.last_scan_at
+                {hasStats && stats?.system_health?.last_scan_at
                   ? `${stats.system_health.last_scan_result} (${formatTimestamp(stats.system_health.last_scan_at)})`
+                  : lastScanEv
+                  ? `${lastScanEv.result} (${formatTimestamp(lastScanEv.created_at)})`
                   : "None yet"}
               </div>
             </div>

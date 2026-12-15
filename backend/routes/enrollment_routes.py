@@ -253,6 +253,108 @@ def start_normal_enrollment():
     return jsonify({"job": _serialize_job(job)}), 201
 
 
+def _sync_usb_slot_record(db, device_id: str, classification: str, finger_id: int, user_id: int | None, internal_id: str):
+    device = db.scalar(select(Device).where(Device.device_id == device_id, Device.is_active == True))
+    if not device:
+        return None, ("Device not registered or inactive.", 404)
+
+    capacity = device.sensor_capacity or 300
+    if finger_id < 1 or finger_id > capacity:
+        return None, (f"finger_id must be between 1 and {capacity}.", 400)
+
+    existing_fp = db.scalar(
+        select(Fingerprint).where(
+            Fingerprint.device_id == device_id,
+            Fingerprint.finger_id == finger_id,
+            Fingerprint.status != "REMOVED",
+        )
+    )
+    if existing_fp:
+        return None, (f"Slot #{finger_id} is already registered in database ({existing_fp.classification}).", 409)
+
+    now_iso = utc_now_iso()
+    fp = Fingerprint(
+        device_id=device_id,
+        user_id=user_id,
+        internal_identifier=internal_id,
+        finger_id=finger_id,
+        classification=classification,
+        status="ACTIVE",
+        enrolled_at=now_iso,
+        updated_at=now_iso,
+    )
+    db.add(fp)
+
+    stat = db.scalar(select(DeviceStatus).where(DeviceStatus.device_id == device_id))
+    if stat:
+        try:
+            occ = set(json.loads(stat.occupied_slots_json or "[]"))
+        except Exception:
+            occ = set()
+        occ.add(finger_id)
+        stat.occupied_slots_json = json.dumps(sorted(occ))
+        stat.last_communication_at = now_iso
+
+    record_audit_log(
+        actor_type="ADMIN",
+        actor_id=g.admin.username,
+        action=f"{classification}_USB_FINGERPRINT_REGISTERED",
+        target=f"{device_id}:slot#{finger_id}",
+        details=f"user_id={user_id}, label={internal_id}",
+        commit=False,
+    )
+    db.commit()
+    return fp, None
+
+
+@normal_reg_bp.post("/usb-register")
+@require_roles("NORMAL_ADMIN", "SUPER_ADMIN")
+def register_normal_usb_slot():
+    """Persist a verified USB Web Serial AS608 NORMAL fingerprint slot in PostgreSQL."""
+    data = request.get_json(silent=True) or {}
+    device_id = str(data.get("device_id") or current_app.config["DEFAULT_DEVICE_ID"]).strip()
+    finger_id = data.get("finger_id")
+    user_id = data.get("user_id")
+    full_name = str(data.get("full_name", "")).strip()[:120]
+
+    if isinstance(finger_id, bool) or not isinstance(finger_id, int):
+        return jsonify({"error": "finger_id must be an integer."}), 400
+
+    db = get_db_session()
+    user = None
+    if isinstance(user_id, int) and not isinstance(user_id, bool):
+        user = db.get(User, user_id)
+    if not user:
+        if not full_name:
+            return jsonify({"error": "Select an existing user or provide full_name."}), 400
+        user = User(
+            full_name=full_name,
+            user_code=str(data.get("user_code", "")).strip()[:64],
+            department=str(data.get("department", "")).strip()[:120],
+            is_active=True,
+            created_at=utc_now_iso(),
+        )
+        db.add(user)
+        db.flush()
+
+    fp, err = _sync_usb_slot_record(db, device_id, "NORMAL", finger_id, user.id, user.full_name)
+    if err:
+        return jsonify({"error": err[0]}), err[1]
+    return jsonify(
+        {
+            "fingerprint": {
+                "id": fp.id,
+                "finger_id": fp.finger_id,
+                "user_id": user.id,
+                "user_name": user.full_name,
+                "type": fp.classification,
+                "status": fp.status,
+                "enrolled_at": fp.enrolled_at,
+            }
+        }
+    ), 201
+
+
 @normal_reg_bp.get("/enroll/<job_id>")
 @require_roles("NORMAL_ADMIN", "SUPER_ADMIN")
 def get_normal_enroll_status(job_id: str):
@@ -401,4 +503,36 @@ def update_duress_fingerprint(fp_id: int):
     )
     db.commit()
     return jsonify({"id": fp.id, "finger_id": fp.finger_id, "status": fp.status})
+
+
+@duress_reg_bp.post("/usb-register")
+@require_roles("DURESS_ADMIN", "SUPER_ADMIN")
+def register_duress_usb_slot():
+    """Persist a verified USB Web Serial AS608 SECRET/DURESS fingerprint slot in PostgreSQL."""
+    data = request.get_json(silent=True) or {}
+    device_id = str(data.get("device_id") or current_app.config["DEFAULT_DEVICE_ID"]).strip()
+    finger_id = data.get("finger_id")
+    internal_id = str(data.get("internal_identifier", "")).strip()[:120]
+
+    if isinstance(finger_id, bool) or not isinstance(finger_id, int):
+        return jsonify({"error": "finger_id must be an integer."}), 400
+    if not internal_id:
+        return jsonify({"error": "internal_identifier label is required for secret fingerprint."}), 400
+
+    db = get_db_session()
+    fp, err = _sync_usb_slot_record(db, device_id, "DURESS", finger_id, None, internal_id)
+    if err:
+        return jsonify({"error": err[0]}), err[1]
+    return jsonify(
+        {
+            "fingerprint": {
+                "id": fp.id,
+                "finger_id": fp.finger_id,
+                "internal_identifier": fp.internal_identifier,
+                "type": fp.classification,
+                "status": fp.status,
+                "enrolled_at": fp.enrolled_at,
+            }
+        }
+    ), 201
 

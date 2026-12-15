@@ -235,4 +235,104 @@ def test_live_status_seven_states_and_unknown_invalid_fingerprint(tmp_path):
         assert latest_pub["message"] == "Invalid Fingerprint"
 
 
+def test_usb_web_serial_flow_and_rbac(tmp_path):
+    """Verify USB Web Serial telemetry, RBAC slot registration, normal unlock, and silent duress alert."""
+    app = create_app(
+        {
+            "TESTING": True,
+            "TESTING_DISABLE_RATE_LIMIT": True,
+            "REQUIRE_ADMIN_LOGIN": True,
+            "SECRET_KEY": "test-secret",
+            "DEFAULT_DEVICE_ID": "duoguard-locker-01",
+            "DEFAULT_DEVICE_SECRET": "test-dev-sec",
+            "DATABASE_URL": f"sqlite:///{(tmp_path / 'usb_flow.db').as_posix()}",
+        }
+    )
+
+    with app.test_client() as c:
+        # 1. USB telemetry rejects raw templates & updates real device status
+        bad_tel = c.post("/api/challenges/usb-telemetry", json={"device_id": "duoguard-locker-01", "template": "raw"})
+        assert bad_tel.status_code == 400
+
+        ok_tel = c.post(
+            "/api/challenges/usb-telemetry",
+            json={"device_id": "duoguard-locker-01", "sensor_connected": True, "sensor_capacity": 300, "occupied_slots": [2, 3, 6, 12]},
+        )
+        assert ok_tel.status_code == 200
+        assert ok_tel.get_json()["live_status"]["sensor_status"] == "CONNECTED"
+        assert ok_tel.get_json()["live_status"]["wifi_status"] == "USB_SERIAL"
+
+        # 2. USB slot registration enforces separate Login 1 & Login 2 RBAC
+        assert c.post("/api/normal/usb-register", json={"finger_id": 1, "full_name": "Unauth"}).status_code == 401
+        assert c.post("/api/duress/usb-register", json={"finger_id": 4, "internal_identifier": "Unauth"}).status_code == 401
+
+        n_tok = c.post("/api/auth/normal/login", json={"username": "normal_admin", "password": "NormalReg@2026!"}).get_json()["token"]
+        d_tok = c.post("/api/auth/duress/login", json={"username": "duress_admin", "password": "SecretDuress@2026!"}).get_json()["token"]
+        a_tok = c.post("/api/auth/admin/login", json={"username": "admin", "password": "DuoGuard@Admin2026!"}).get_json()["token"]
+
+        # Cross-portal isolation: normal_admin cannot register duress slots
+        assert (
+            c.post(
+                "/api/duress/usb-register",
+                headers={"Authorization": f"Bearer {n_tok}"},
+                json={"finger_id": 4, "internal_identifier": "WrongRole"},
+            ).status_code
+            == 403
+        )
+
+        r_norm = c.post(
+            "/api/normal/usb-register",
+            headers={"Authorization": f"Bearer {n_tok}"},
+            json={"finger_id": 1, "full_name": "Madhav"},
+        )
+        assert r_norm.status_code == 201
+
+        r_dur = c.post(
+            "/api/duress/usb-register",
+            headers={"Authorization": f"Bearer {d_tok}"},
+            json={"finger_id": 4, "internal_identifier": "Secret-Index"},
+        )
+        assert r_dur.status_code == 201
+
+        # 3. Normal USB scan -> ACCESS GRANTED & lock_authorized=True
+        res_norm = c.post(
+            "/api/challenges/usb-scan",
+            json={"device_id": "duoguard-locker-01", "finger_id": 1, "confidence": 180, "event_uuid": "usb-ev-norm-001"},
+        ).get_json()
+        assert res_norm["lock_authorized"] is True
+        assert res_norm["headline"] == "ACCESS GRANTED"
+        assert res_norm["user_name"] == "Madhav"
+
+        # 4. Secret USB scan -> stays LOCKED, neutral UI, creates DuressIncident with browser GPS coords
+        res_dur = c.post(
+            "/api/challenges/usb-scan",
+            json={
+                "device_id": "duoguard-locker-01",
+                "finger_id": 4,
+                "confidence": 175,
+                "event_uuid": "usb-ev-dur-001",
+                "latitude": 17.385044,
+                "longitude": 78.486671,
+            },
+        ).get_json()
+        assert res_dur["lock_authorized"] is False
+        assert "DURESS" not in json.dumps(res_dur).upper()
+        assert "SECRET" not in json.dumps(res_dur).upper()
+
+        # 5. Unknown USB scan -> Invalid Fingerprint
+        res_unk = c.post(
+            "/api/challenges/usb-scan",
+            json={"device_id": "duoguard-locker-01", "finger_id": -1, "confidence": 0, "event_uuid": "usb-ev-unk-001"},
+        ).get_json()
+        assert res_unk["lock_authorized"] is False
+        assert res_unk["message"] == "Invalid Fingerprint"
+
+        # 6. Admin console shows persistent events & incident with verified Maps URL
+        incs = c.get("/api/incidents", headers={"Authorization": f"Bearer {a_tok}"}).get_json()["incidents"]
+        assert len(incs) == 1
+        assert incs[0]["maps_url"] == "https://www.google.com/maps?q=17.385044,78.486671"
+        assert incs[0]["location_source"] == "BROWSER_GPS"
+
+
+
 

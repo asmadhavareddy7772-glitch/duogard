@@ -15,40 +15,10 @@ export default function DuressRegistrationPage() {
   const [err, setErr] = useState("");
   const [pendingAlias, setPendingAlias] = useState("Secret Alias");
   const lastEnrollTsRef = useRef(0);
-
-  useEffect(() => {
-    const unsub = webSerial.subscribe((snap) => {
-      console.debug("[DuoGuard React] Event received by React (DuressReg):", snap.deviceState);
-      setSerialSnap(snap);
-      if (snap.connected) {
-        const cap = snap.status.capacity || 300;
-        const occ = snap.status.occupied || [];
-        const occSet = new Set(occ);
-        const avail = [];
-        for (let i = 1; i <= cap; i++) {
-          if (!occSet.has(i)) avail.push(i);
-        }
-        setSlots({ capacity: cap, occupied_slots: occ, available_slots: avail, usb: true });
-        if (avail.length && (!selectedSlot || occSet.has(Number(selectedSlot)))) {
-          setSelectedSlot(String(avail[0]));
-        }
-        if (snap.enrollResult && snap.enrollResult.role === "SECRET" && snap.enrollResult.ts !== lastEnrollTsRef.current) {
-          lastEnrollTsRef.current = snap.enrollResult.ts;
-          if (snap.enrollResult.ok) {
-            if (pendingAlias) webSerial.setSlotName(snap.enrollResult.finger_id, pendingAlias);
-            setMsg(snap.enrollResult.message || `Secret fingerprint #${snap.enrollResult.finger_id} stored.`);
-            setErr("");
-          } else {
-            setErr(snap.enrollResult.error || "Secret enrollment failed.");
-          }
-        }
-      }
-    });
-    return unsub;
-  }, [pendingAlias, selectedSlot]);
+  const pendingAliasRef = useRef("Secret Alias");
+  const backendOccRef = useRef([]);
 
   const loadAll = async () => {
-    if (serialSnap.connected) return;
     const [sRes, fRes] = await Promise.all([
       apiRequest("/api/duress/slots", { authArea: "duress" }),
       apiRequest("/api/duress/fingerprints", { authArea: "duress" }),
@@ -58,8 +28,18 @@ export default function DuressRegistrationPage() {
       return;
     }
     if (sRes.ok) {
-      setSlots(sRes.data);
-      const avail = sRes.data.available_slots || [];
+      backendOccRef.current = sRes.data.occupied_slots || [];
+      const curSnap = webSerial.getSnapshot();
+      const mergedOcc = Array.from(
+        new Set([...(sRes.data.occupied_slots || []), ...(curSnap.connected ? curSnap.status.occupied || [] : [])])
+      ).sort((a, b) => a - b);
+      const cap = curSnap.connected ? curSnap.status.capacity || sRes.data.capacity || 300 : sRes.data.capacity || 300;
+      const occSet = new Set(mergedOcc);
+      const avail = [];
+      for (let i = 1; i <= cap; i++) {
+        if (!occSet.has(i)) avail.push(i);
+      }
+      setSlots({ ...sRes.data, capacity: cap, occupied_slots: mergedOcc, available_slots: avail });
       if (avail.length) {
         setSelectedSlot((prev) => (avail.includes(Number(prev)) ? prev : String(avail[0])));
       }
@@ -68,12 +48,61 @@ export default function DuressRegistrationPage() {
   };
 
   useEffect(() => {
+    const unsub = webSerial.subscribe((snap) => {
+      console.debug("[DuoGuard React] Event received by React (DuressReg):", snap.deviceState);
+      setSerialSnap(snap);
+      if (snap.connected) {
+        const cap = snap.status.capacity || 300;
+        const occ = Array.from(new Set([...(backendOccRef.current || []), ...(snap.status.occupied || [])])).sort(
+          (a, b) => a - b
+        );
+        const occSet = new Set(occ);
+        const avail = [];
+        for (let i = 1; i <= cap; i++) {
+          if (!occSet.has(i)) avail.push(i);
+        }
+        setSlots((prev) => ({ ...prev, capacity: cap, occupied_slots: occ, available_slots: avail, usb: true }));
+        if (avail.length) {
+          setSelectedSlot((prev) => (avail.includes(Number(prev)) ? prev : String(avail[0])));
+        }
+        if (snap.enrollResult && snap.enrollResult.role === "SECRET" && snap.enrollResult.ts !== lastEnrollTsRef.current) {
+          lastEnrollTsRef.current = snap.enrollResult.ts;
+          if (snap.enrollResult.ok) {
+            const label = pendingAliasRef.current || pendingAlias || `Secret #${snap.enrollResult.finger_id}`;
+            webSerial.setSlotName(snap.enrollResult.finger_id, label);
+            apiRequest("/api/duress/usb-register", {
+              method: "POST",
+              authArea: "duress",
+              body: {
+                device_id: "duoguard-locker-01",
+                finger_id: snap.enrollResult.finger_id,
+                internal_identifier: label,
+              },
+            }).then((regRes) => {
+              if (regRes.ok) {
+                setMsg(`Secret fingerprint #${snap.enrollResult.finger_id} enrolled in AS608 & saved to protected database.`);
+                loadAll();
+              } else {
+                setMsg(snap.enrollResult.message || `Secret fingerprint #${snap.enrollResult.finger_id} stored on sensor.`);
+              }
+            });
+            setErr("");
+          } else {
+            setErr(snap.enrollResult.error || "Secret enrollment failed.");
+          }
+        }
+      }
+    });
+    return unsub;
+  }, [pendingAlias]);
+
+  useEffect(() => {
     loadAll();
     const timer = setInterval(() => {
-      if (!serialSnap.connected) loadAll();
-    }, 4000);
+      loadAll();
+    }, 5000);
     return () => clearInterval(timer);
-  }, [serialSnap.connected]);
+  }, []);
 
   useEffect(() => {
     if (!job || (job.status !== "PENDING" && job.status !== "IN_PROGRESS")) return;
@@ -98,7 +127,9 @@ export default function DuressRegistrationPage() {
     setMsg("");
     if (serialSnap.connected) {
       const slot = parseInt(selectedSlot, 10) || 0;
-      setPendingAlias(internalId.trim() || `Secret #${slot}`);
+      const chosenAlias = internalId.trim() || `Secret #${slot}`;
+      pendingAliasRef.current = chosenAlias;
+      setPendingAlias(chosenAlias);
       setInternalId("");
       await webSerial.sendCommand(`ENROLL_SECRET:${slot}`);
       return;
@@ -121,7 +152,20 @@ export default function DuressRegistrationPage() {
 
   const handleUsbAssignExisting = async (slotId, role) => {
     await webSerial.sendCommand(`SET_ROLE:${slotId}:${role}`);
-    if (role === "SECRET" && internalId.trim()) webSerial.setSlotName(slotId, internalId.trim());
+    if (role === "SECRET") {
+      const label = internalId.trim() || `Secret #${slotId}`;
+      webSerial.setSlotName(slotId, label);
+      await apiRequest("/api/duress/usb-register", {
+        method: "POST",
+        authArea: "duress",
+        body: {
+          device_id: "duoguard-locker-01",
+          finger_id: slotId,
+          internal_identifier: label,
+        },
+      });
+      loadAll();
+    }
     setMsg(`Updated slot #${slotId} role to ${role}.`);
   };
 
@@ -132,7 +176,12 @@ export default function DuressRegistrationPage() {
       authArea: "duress",
       body: { status: nextStatus },
     });
-    if (res.ok) loadAll();
+    if (res.ok) {
+      if (serialSnap.connected) {
+        await webSerial.sendCommand(`SET_ROLE:${fp.finger_id}:${nextStatus === "ACTIVE" ? "SECRET" : "NONE"}`);
+      }
+      loadAll();
+    }
   };
 
   const usbSecretSlots = serialSnap.status.secret_slots || [];
@@ -268,27 +317,7 @@ export default function DuressRegistrationPage() {
               </tr>
             </thead>
             <tbody>
-              {serialSnap.connected ? (
-                usbSecretSlots.length === 0 ? (
-                  <tr><td colSpan="5" className="text-center text-secondary py-4">No secret fingerprints assigned yet on USB EEPROM.</td></tr>
-                ) : (
-                  usbSecretSlots.map((sid) => (
-                    <tr key={sid}>
-                      <td>{serialSnap.slotNames[String(sid)] || `Secret Slot #${sid}`}</td>
-                      <td className="dg-mono text-danger">#{sid}</td>
-                      <td><span className="badge dg-badge-duress">SECRET</span></td>
-                      <td><span className="badge dg-badge-duress">ACTIVE (USB)</span></td>
-                      <td>
-                        <button onClick={() => handleUsbAssignExisting(sid, "NONE")} className="btn btn-outline-danger btn-sm">
-                          Unassign
-                        </button>
-                      </td>
-                    </tr>
-                  ))
-                )
-              ) : fingerprints.length === 0 ? (
-                <tr><td colSpan="5" className="text-center text-secondary py-4">No secret duress fingerprints registered yet.</td></tr>
-              ) : (
+              {fingerprints.length > 0 ? (
                 fingerprints.map((fp) => (
                   <tr key={fp.id}>
                     <td>{fp.internal_identifier} <small className="text-secondary">{formatTimestamp(fp.enrolled_at)}</small></td>
@@ -305,6 +334,22 @@ export default function DuressRegistrationPage() {
                     </td>
                   </tr>
                 ))
+              ) : serialSnap.connected && usbSecretSlots.length > 0 ? (
+                usbSecretSlots.map((sid) => (
+                  <tr key={sid}>
+                    <td>{serialSnap.slotNames[String(sid)] || `Secret Slot #${sid}`}</td>
+                    <td className="dg-mono text-danger">#{sid}</td>
+                    <td><span className="badge dg-badge-duress">SECRET</span></td>
+                    <td><span className="badge dg-badge-duress">ACTIVE (USB)</span></td>
+                    <td>
+                      <button onClick={() => handleUsbAssignExisting(sid, "NONE")} className="btn btn-outline-danger btn-sm">
+                        Unassign
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              ) : (
+                <tr><td colSpan="5" className="text-center text-secondary py-4">No secret duress fingerprints registered yet.</td></tr>
               )}
             </tbody>
           </table>

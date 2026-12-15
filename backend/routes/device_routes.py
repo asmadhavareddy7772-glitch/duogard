@@ -284,51 +284,25 @@ def report_enrollment_result():
     return jsonify({"ok": True, "job_id": job.job_id, "status": job.status})
 
 
-@device_bp.post("/fingerprint-event")
-@rate_limit(max_requests=30, window_seconds=60, scope="device_fingerprint_event")
-@require_device_auth
-def ingest_fingerprint_event():
-    """Authorize normal locker opening OR trigger silent duress incident & alerts."""
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict):
-        return jsonify({"error": "Invalid JSON body."}), 400
-
-    forbidden = reject_biometric_payload(data)
-    if forbidden:
-        record_audit_log(
-            actor_type="DEVICE",
-            actor_id=g.device.device_id,
-            action="FORBIDDEN_BIOMETRIC_PAYLOAD_REJECTED",
-            target="/api/device/fingerprint-event",
-            details=forbidden,
-        )
-        return jsonify({"error": forbidden}), 400
-
-    challenge_id = str(data.get("challenge_id", "")).strip()
-    event_uuid = str(data.get("event_uuid", "")).strip()
-    raw_finger_id = data.get("finger_id")
-    raw_confidence = data.get("confidence", 0)
-
-    if not challenge_id or len(challenge_id) > 128:
-        return jsonify({"error": "Valid challenge_id required."}), 400
-    if not event_uuid or len(event_uuid) < 8 or len(event_uuid) > 64:
-        return jsonify({"error": "Valid event_uuid (8-64 chars) required."}), 400
-    if isinstance(raw_finger_id, bool) or not isinstance(raw_finger_id, int):
-        return jsonify({"error": "finger_id must be an integer (-1 or 1..2000)."}), 400
-    if raw_finger_id != -1 and not (1 <= raw_finger_id <= 2000):
-        return jsonify({"error": "finger_id out of valid range."}), 400
-    if isinstance(raw_confidence, bool) or not isinstance(raw_confidence, int) or not (0 <= raw_confidence <= 1000):
-        return jsonify({"error": "confidence must be integer 0..1000."}), 400
-
-    db = get_db_session()
-    device_id = g.device.device_id
+def process_fingerprint_scan_event(
+    db,
+    device,
+    *,
+    challenge_id: str,
+    raw_finger_id: int,
+    raw_confidence: int,
+    event_uuid: str,
+    client_ip: str,
+    browser_lat: float | None = None,
+    browser_lon: float | None = None,
+):
+    """Shared scan classification, locker decision, incident creation, and alert dispatch."""
+    device_id = device.device_id
     now_ts = utc_now_ts()
     now_iso = utc_now_iso()
-    client_ip = get_client_ip()
 
-    # Duplicate event prevention
     if db.scalar(select(AuthenticationEvent).where(AuthenticationEvent.event_uuid == event_uuid)):
-        return jsonify({"error": "Duplicate event_uuid rejected."}), 409
+        return None, ({"error": "Duplicate event_uuid rejected."}, 409)
 
     if challenge_id == "AUTO":
         auto_ch_id = f"AUTO-{event_uuid[:24]}"
@@ -339,6 +313,9 @@ def ingest_fingerprint_event():
             result="NONE",
             matched_role="NONE",
             lock_authorized=False,
+            browser_latitude=browser_lat,
+            browser_longitude=browser_lon,
+            browser_location_ts=now_iso if (browser_lat is not None and browser_lon is not None) else "",
             client_ip=client_ip,
             created_ts=now_ts,
             expires_ts=now_ts + 60,
@@ -351,17 +328,20 @@ def ingest_fingerprint_event():
     else:
         challenge = db.get(LoginChallenge, challenge_id)
         if not challenge or challenge.device_id != device_id:
-            return jsonify({"error": "Challenge not found for this device."}), 404
+            return None, ({"error": "Challenge not found for this device."}, 404)
         if challenge.status != "PENDING":
-            return jsonify({"error": f"Challenge is already {challenge.status}."}), 409
+            return None, ({"error": f"Challenge is already {challenge.status}."}, 409)
         if now_ts > challenge.expires_ts:
             challenge.status = "EXPIRED"
             challenge.result = "EXPIRED"
             challenge.completed_at = now_iso
             db.commit()
-            return jsonify({"error": "Challenge expired."}), 410
+            return None, ({"error": "Challenge expired."}, 410)
+        if browser_lat is not None and browser_lon is not None and challenge.browser_latitude is None:
+            challenge.browser_latitude = browser_lat
+            challenge.browser_longitude = browser_lon
+            challenge.browser_location_ts = now_iso
 
-    # Lookup fingerprint record (excluding REMOVED)
     fp = None
     if raw_finger_id >= 1:
         fp = db.scalar(
@@ -399,7 +379,6 @@ def ingest_fingerprint_event():
         ch_status = "DENIED"
         lock_authorized = False
         lock_command = "KEEP_LOCKED"
-        # Neutral OLED hint so no duress alert is revealed
         oled_message = "Scan Complete"
     else:
         auth_type = "UNKNOWN"
@@ -409,9 +388,9 @@ def ingest_fingerprint_event():
         lock_command = "KEEP_LOCKED"
         oled_message = "Access Denied"
 
-    # Update device communication & scan telemetry
     stat = db.scalar(select(DeviceStatus).where(DeviceStatus.device_id == device_id))
     if stat:
+        stat.nodemcu_status = "ONLINE"
         stat.last_heartbeat_ts = now_ts
         stat.last_heartbeat_at = now_iso
         stat.last_communication_at = now_iso
@@ -466,7 +445,7 @@ def ingest_fingerprint_event():
                 in_cooldown = False
 
         if not in_cooldown:
-            loc = resolve_incident_location(g.device, challenge)
+            loc = resolve_incident_location(device, challenge)
             dt = datetime.now(timezone.utc)
             inc_code = f"INC-{dt.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2).upper()}"
             inc = DuressIncident(
@@ -498,7 +477,7 @@ def ingest_fingerprint_event():
                 "incident_id": inc.id,
                 "incident_code": inc.incident_code,
                 "device_id": device_id,
-                "device_name": g.device.device_name,
+                "device_name": device.device_name,
                 "date_str": dt.strftime("%Y-%m-%d"),
                 "time_str": dt.strftime("%H:%M:%S UTC"),
                 "latitude": loc["latitude"],
@@ -533,12 +512,71 @@ def ingest_fingerprint_event():
     if alert_payload:
         dispatch_duress_notifications(current_app._get_current_object(), alert_payload)
 
+    return {
+        "challenge_id": challenge_id,
+        "auth_type": auth_type,
+        "result": result,
+        "matched_user_name": matched_user_name or "Authorized User",
+        "lock_authorized": lock_authorized,
+        "lock_command": lock_command,
+        "oled_message": oled_message,
+    }, None
+
+
+@device_bp.post("/fingerprint-event")
+@rate_limit(max_requests=30, window_seconds=60, scope="device_fingerprint_event")
+@require_device_auth
+def ingest_fingerprint_event():
+    """Authorize normal locker opening OR trigger silent duress incident & alerts."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid JSON body."}), 400
+
+    forbidden = reject_biometric_payload(data)
+    if forbidden:
+        record_audit_log(
+            actor_type="DEVICE",
+            actor_id=g.device.device_id,
+            action="FORBIDDEN_BIOMETRIC_PAYLOAD_REJECTED",
+            target="/api/device/fingerprint-event",
+            details=forbidden,
+        )
+        return jsonify({"error": forbidden}), 400
+
+    challenge_id = str(data.get("challenge_id", "")).strip()
+    event_uuid = str(data.get("event_uuid", "")).strip()
+    raw_finger_id = data.get("finger_id")
+    raw_confidence = data.get("confidence", 0)
+
+    if not challenge_id or len(challenge_id) > 128:
+        return jsonify({"error": "Valid challenge_id required."}), 400
+    if not event_uuid or len(event_uuid) < 8 or len(event_uuid) > 64:
+        return jsonify({"error": "Valid event_uuid (8-64 chars) required."}), 400
+    if isinstance(raw_finger_id, bool) or not isinstance(raw_finger_id, int):
+        return jsonify({"error": "finger_id must be an integer (-1 or 1..2000)."}), 400
+    if raw_finger_id != -1 and not (1 <= raw_finger_id <= 2000):
+        return jsonify({"error": "finger_id out of valid range."}), 400
+    if isinstance(raw_confidence, bool) or not isinstance(raw_confidence, int) or not (0 <= raw_confidence <= 1000):
+        return jsonify({"error": "confidence must be integer 0..1000."}), 400
+
+    outcome, err = process_fingerprint_scan_event(
+        get_db_session(),
+        g.device,
+        challenge_id=challenge_id,
+        raw_finger_id=raw_finger_id,
+        raw_confidence=raw_confidence,
+        event_uuid=event_uuid,
+        client_ip=get_client_ip(),
+    )
+    if err:
+        return jsonify(err[0]), err[1]
+
     return jsonify(
         {
             "ok": True,
             "ack": "EVENT_RECORDED",
-            "lock_command": lock_command,
-            "oled_message": oled_message,
+            "lock_command": outcome["lock_command"],
+            "oled_message": outcome["oled_message"],
         }
     )
 

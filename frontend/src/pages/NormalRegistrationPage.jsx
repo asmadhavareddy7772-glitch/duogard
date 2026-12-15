@@ -19,40 +19,10 @@ export default function NormalRegistrationPage() {
   const [err, setErr] = useState("");
   const [pendingName, setPendingName] = useState("User");
   const lastEnrollTsRef = useRef(0);
-
-  useEffect(() => {
-    const unsub = webSerial.subscribe((snap) => {
-      console.debug("[DuoGuard React] Event received by React (NormalReg):", snap.deviceState);
-      setSerialSnap(snap);
-      if (snap.connected) {
-        const cap = snap.status.capacity || 300;
-        const occ = snap.status.occupied || [];
-        const occSet = new Set(occ);
-        const avail = [];
-        for (let i = 1; i <= cap; i++) {
-          if (!occSet.has(i)) avail.push(i);
-        }
-        setSlots({ capacity: cap, occupied_slots: occ, available_slots: avail, usb: true });
-        if (avail.length && (!selectedSlot || occSet.has(Number(selectedSlot)))) {
-          setSelectedSlot(String(avail[0]));
-        }
-        if (snap.enrollResult && snap.enrollResult.role === "NORMAL" && snap.enrollResult.ts !== lastEnrollTsRef.current) {
-          lastEnrollTsRef.current = snap.enrollResult.ts;
-          if (snap.enrollResult.ok) {
-            if (pendingName) webSerial.setSlotName(snap.enrollResult.finger_id, pendingName);
-            setMsg(snap.enrollResult.message || `Normal fingerprint #${snap.enrollResult.finger_id} saved.`);
-            setErr("");
-          } else {
-            setErr(snap.enrollResult.error || "Enrollment failed.");
-          }
-        }
-      }
-    });
-    return unsub;
-  }, [pendingName, selectedSlot]);
+  const pendingEnrollRef = useRef({ userId: null, fullName: "", userCode: "", department: "" });
+  const backendOccRef = useRef([]);
 
   const loadAll = async () => {
-    if (serialSnap.connected) return;
     const [uRes, sRes, fRes] = await Promise.all([
       apiRequest("/api/normal/users", { authArea: "normal" }),
       apiRequest("/api/normal/slots", { authArea: "normal" }),
@@ -67,8 +37,18 @@ export default function NormalRegistrationPage() {
       if (!selectedUserId && uRes.data.users?.length) setSelectedUserId(String(uRes.data.users[0].id));
     }
     if (sRes.ok) {
-      setSlots(sRes.data);
-      const avail = sRes.data.available_slots || [];
+      backendOccRef.current = sRes.data.occupied_slots || [];
+      const curSnap = webSerial.getSnapshot();
+      const mergedOcc = Array.from(
+        new Set([...(sRes.data.occupied_slots || []), ...(curSnap.connected ? curSnap.status.occupied || [] : [])])
+      ).sort((a, b) => a - b);
+      const cap = curSnap.connected ? curSnap.status.capacity || sRes.data.capacity || 300 : sRes.data.capacity || 300;
+      const occSet = new Set(mergedOcc);
+      const avail = [];
+      for (let i = 1; i <= cap; i++) {
+        if (!occSet.has(i)) avail.push(i);
+      }
+      setSlots({ ...sRes.data, capacity: cap, occupied_slots: mergedOcc, available_slots: avail });
       if (avail.length) {
         setSelectedSlot((prev) => (avail.includes(Number(prev)) ? prev : String(avail[0])));
       }
@@ -77,12 +57,65 @@ export default function NormalRegistrationPage() {
   };
 
   useEffect(() => {
+    const unsub = webSerial.subscribe((snap) => {
+      console.debug("[DuoGuard React] Event received by React (NormalReg):", snap.deviceState);
+      setSerialSnap(snap);
+      if (snap.connected) {
+        const cap = snap.status.capacity || 300;
+        const occ = Array.from(new Set([...(backendOccRef.current || []), ...(snap.status.occupied || [])])).sort(
+          (a, b) => a - b
+        );
+        const occSet = new Set(occ);
+        const avail = [];
+        for (let i = 1; i <= cap; i++) {
+          if (!occSet.has(i)) avail.push(i);
+        }
+        setSlots((prev) => ({ ...prev, capacity: cap, occupied_slots: occ, available_slots: avail, usb: true }));
+        if (avail.length) {
+          setSelectedSlot((prev) => (avail.includes(Number(prev)) ? prev : String(avail[0])));
+        }
+        if (snap.enrollResult && snap.enrollResult.role === "NORMAL" && snap.enrollResult.ts !== lastEnrollTsRef.current) {
+          lastEnrollTsRef.current = snap.enrollResult.ts;
+          if (snap.enrollResult.ok) {
+            const meta = pendingEnrollRef.current;
+            const label = meta.fullName || pendingName || `User #${snap.enrollResult.finger_id}`;
+            webSerial.setSlotName(snap.enrollResult.finger_id, label);
+            apiRequest("/api/normal/usb-register", {
+              method: "POST",
+              authArea: "normal",
+              body: {
+                device_id: "duoguard-locker-01",
+                finger_id: snap.enrollResult.finger_id,
+                user_id: meta.userId || undefined,
+                full_name: label,
+                user_code: meta.userCode || "",
+                department: meta.department || "",
+              },
+            }).then((regRes) => {
+              if (regRes.ok) {
+                setMsg(`Normal fingerprint #${snap.enrollResult.finger_id} enrolled in AS608 & saved to database.`);
+                loadAll();
+              } else {
+                setMsg(snap.enrollResult.message || `Normal fingerprint #${snap.enrollResult.finger_id} saved on sensor.`);
+              }
+            });
+            setErr("");
+          } else {
+            setErr(snap.enrollResult.error || "Enrollment failed.");
+          }
+        }
+      }
+    });
+    return unsub;
+  }, [pendingName]);
+
+  useEffect(() => {
     loadAll();
     const timer = setInterval(() => {
-      if (!serialSnap.connected) loadAll();
-    }, 4000);
+      loadAll();
+    }, 5000);
     return () => clearInterval(timer);
-  }, [serialSnap.connected]);
+  }, []);
 
   useEffect(() => {
     if (!job || (job.status !== "PENDING" && job.status !== "IN_PROGRESS")) return;
@@ -134,7 +167,15 @@ export default function NormalRegistrationPage() {
     setMsg("");
     if (serialSnap.connected) {
       const slot = parseInt(selectedSlot, 10) || 0;
-      setPendingName(fullName.trim() || pendingName || `User #${slot}`);
+      const selUser = users.find((u) => String(u.id) === String(selectedUserId));
+      const chosenName = fullName.trim() || selUser?.full_name || pendingName || `User #${slot}`;
+      pendingEnrollRef.current = {
+        userId: selUser ? selUser.id : null,
+        fullName: chosenName,
+        userCode,
+        department,
+      };
+      setPendingName(chosenName);
       await webSerial.sendCommand(`ENROLL_NORMAL:${slot}`);
       return;
     }
@@ -180,7 +221,22 @@ export default function NormalRegistrationPage() {
 
   const handleUsbAssignExisting = async (slotId, role) => {
     await webSerial.sendCommand(`SET_ROLE:${slotId}:${role}`);
-    if (role === "NORMAL" && fullName.trim()) webSerial.setSlotName(slotId, fullName.trim());
+    if (role === "NORMAL") {
+      const selUser = users.find((u) => String(u.id) === String(selectedUserId));
+      const label = fullName.trim() || selUser?.full_name || `User #${slotId}`;
+      webSerial.setSlotName(slotId, label);
+      await apiRequest("/api/normal/usb-register", {
+        method: "POST",
+        authArea: "normal",
+        body: {
+          device_id: "duoguard-locker-01",
+          finger_id: slotId,
+          user_id: selUser ? selUser.id : undefined,
+          full_name: label,
+        },
+      });
+      loadAll();
+    }
     setMsg(`Updated slot #${slotId} role to ${role}.`);
   };
 
@@ -191,7 +247,12 @@ export default function NormalRegistrationPage() {
       authArea: "normal",
       body: { status: nextStatus },
     });
-    if (res.ok) loadAll();
+    if (res.ok) {
+      if (serialSnap.connected) {
+        await webSerial.sendCommand(`SET_ROLE:${fp.finger_id}:${nextStatus === "ACTIVE" ? "NORMAL" : "NONE"}`);
+      }
+      loadAll();
+    }
   };
 
   const usbNormalSlots = serialSnap.status.normal_slots || [];
@@ -293,7 +354,7 @@ export default function NormalRegistrationPage() {
           </div>
         </form>
 
-        {!serialSnap.connected && (
+        {true && (
           <form onSubmit={handleAddUser} className="row g-2 mt-3 pt-3 border-top border-secondary-subtle">
             <div className="col-md-4"><input className="form-control dg-input" placeholder="New User Name" value={fullName} onChange={(e) => setFullName(e.target.value)} required /></div>
             <div className="col-md-3"><input className="form-control dg-input" placeholder="User ID (optional)" value={userCode} onChange={(e) => setUserCode(e.target.value)} /></div>
@@ -355,27 +416,7 @@ export default function NormalRegistrationPage() {
               </tr>
             </thead>
             <tbody>
-              {serialSnap.connected ? (
-                usbNormalSlots.length === 0 ? (
-                  <tr><td colSpan="5" className="text-center text-secondary py-4">No normal fingerprints assigned yet on USB EEPROM.</td></tr>
-                ) : (
-                  usbNormalSlots.map((sid) => (
-                    <tr key={sid}>
-                      <td>{serialSnap.slotNames[String(sid)] || `User #${sid}`}</td>
-                      <td className="dg-mono text-info">#{sid}</td>
-                      <td><span className="badge dg-badge-normal">NORMAL</span></td>
-                      <td><span className="badge dg-badge-normal">ACTIVE (USB)</span></td>
-                      <td>
-                        <button onClick={() => handleUsbAssignExisting(sid, "NONE")} className="btn btn-outline-danger btn-sm">
-                          Unassign
-                        </button>
-                      </td>
-                    </tr>
-                  ))
-                )
-              ) : fingerprints.length === 0 ? (
-                <tr><td colSpan="5" className="text-center text-secondary py-4">No normal fingerprints registered yet.</td></tr>
-              ) : (
+              {fingerprints.length > 0 ? (
                 fingerprints.map((fp) => (
                   <tr key={fp.id}>
                     <td>{fp.user_name} <small className="text-secondary">{formatTimestamp(fp.enrolled_at)}</small></td>
@@ -392,6 +433,22 @@ export default function NormalRegistrationPage() {
                     </td>
                   </tr>
                 ))
+              ) : serialSnap.connected && usbNormalSlots.length > 0 ? (
+                usbNormalSlots.map((sid) => (
+                  <tr key={sid}>
+                    <td>{serialSnap.slotNames[String(sid)] || `User #${sid}`}</td>
+                    <td className="dg-mono text-info">#{sid}</td>
+                    <td><span className="badge dg-badge-normal">NORMAL</span></td>
+                    <td><span className="badge dg-badge-normal">ACTIVE (USB)</span></td>
+                    <td>
+                      <button onClick={() => handleUsbAssignExisting(sid, "NONE")} className="btn btn-outline-danger btn-sm">
+                        Unassign
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              ) : (
+                <tr><td colSpan="5" className="text-center text-secondary py-4">No normal fingerprints registered yet.</td></tr>
               )}
             </tbody>
           </table>

@@ -1,4 +1,5 @@
 // Browser Web Serial singleton for DuoGuard USB JSON-lines communication (115200 baud, no Wi-Fi).
+import { apiRequest } from "./api";
 
 const STORAGE_NAMES_KEY = "dg_offline_names";
 const STORAGE_EVENTS_KEY = "dg_offline_events";
@@ -309,6 +310,15 @@ class DuoGuardWebSerial {
           this.scanStage = "WAITING_FOR_FINGER";
           this.deviceMessage = "AS608 ready — waiting for finger";
         }
+        apiRequest("/api/challenges/usb-telemetry", {
+          method: "POST",
+          body: {
+            device_id: "duoguard-locker-01",
+            sensor_connected: true,
+            sensor_capacity: this.status.capacity,
+            occupied_slots: this.status.occupied,
+          },
+        }).catch(() => {});
         break;
 
       case "SENSOR_ERROR":
@@ -317,6 +327,14 @@ class DuoGuardWebSerial {
         this.deviceState = "SENSOR_ERROR";
         this.scanStage = "SENSOR_ERROR";
         this.deviceMessage = msg.message || "AS608 communication error (check D6/D5/3.3V/GND)";
+        apiRequest("/api/challenges/usb-telemetry", {
+          method: "POST",
+          body: {
+            device_id: "duoguard-locker-01",
+            sensor_connected: false,
+            sensor_detail: this.deviceMessage,
+          },
+        }).catch(() => {});
         break;
 
       case "WAITING_FOR_FINGER":
@@ -371,12 +389,13 @@ class DuoGuardWebSerial {
           finger_id: fid,
           confidence: msg.confidence ?? 0,
           unlocked,
+          event_uuid: `usb-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`,
           user_name: matchedName,
           headline: unlocked ? "ACCESS GRANTED" : "DUOGUARD",
           message: unlocked
             ? `Fingerprint recognized. Welcome, ${matchedName}.`
             : role === "UNASSIGNED"
-            ? `Matched Slot #${fid} (unassigned role — assign Normal or Secret in Registration).`
+            ? `Matched Slot #${fid} (checking backend registry...).`
             : "Verification incomplete. Please try again.",
           ts: Date.now(),
           created_at: nowIso,
@@ -428,7 +447,9 @@ class DuoGuardWebSerial {
         this.lastScanResult = {
           result: "INVALID",
           finger_id: -1,
+          confidence: 0,
           unlocked: false,
+          event_uuid: `usb-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`,
           headline: "INVALID FINGERPRINT",
           message: "Invalid Fingerprint",
           ts: Date.now(),

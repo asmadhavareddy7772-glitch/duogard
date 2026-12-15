@@ -84,11 +84,45 @@ export default function LockerTerminalPage({ portalTitle = "BIOMETRIC LOCKER SCA
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [liveStatus, setLiveStatus] = useState(null);
   const [backendOffline, setBackendOffline] = useState(false);
+  const [gpsEnabled, setGpsEnabled] = useState(false);
+  const [gpsLabel, setGpsLabel] = useState("Browser GPS: Off (Site / Fallback)");
 
   const pollRef = useRef(null);
   const countRef = useRef(null);
   const lastSeenEventIdRef = useRef(null);
   const lastSerialTsRef = useRef(0);
+  const coordsRef = useRef({ latitude: null, longitude: null });
+
+  const requestBrowserLocation = (enable) => {
+    if (!enable) {
+      setGpsEnabled(false);
+      coordsRef.current = { latitude: null, longitude: null };
+      setGpsLabel("Browser GPS: Off (Site / Fallback)");
+      return;
+    }
+    if (!navigator?.geolocation) {
+      setGpsEnabled(false);
+      setGpsLabel("Browser GPS: Unsupported in browser");
+      return;
+    }
+    setGpsEnabled(true);
+    setGpsLabel("Requesting GPS permission...");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        coordsRef.current = {
+          latitude: Number(pos.coords.latitude.toFixed(6)),
+          longitude: Number(pos.coords.longitude.toFixed(6)),
+        };
+        setGpsLabel(`Browser GPS: ${coordsRef.current.latitude}, ${coordsRef.current.longitude}`);
+      },
+      () => {
+        setGpsEnabled(false);
+        coordsRef.current = { latitude: null, longitude: null };
+        setGpsLabel("Browser GPS: Denied / Unavailable");
+      },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
+    );
+  };
 
   const stopTimers = () => {
     if (pollRef.current) clearInterval(pollRef.current);
@@ -136,32 +170,84 @@ export default function LockerTerminalPage({ portalTitle = "BIOMETRIC LOCKER SCA
       if (snap.lastScanResult && snap.lastScanResult.ts !== lastSerialTsRef.current) {
         lastSerialTsRef.current = snap.lastScanResult.ts;
         const r = snap.lastScanResult;
-        if (r.unlocked) {
-          setUserName(r.user_name || "Authorized User");
-          setHeadline(r.headline || "ACCESS GRANTED");
-          setDetectionLabel("FINGER_MATCHED");
-          setVerificationBadge(`Slot #${r.finger_id} Verified`);
-          setStatusMsg(r.message || "Fingerprint Recognized");
-          setLockerState("OPEN");
-        } else if (r.result === "INVALID") {
-          setHeadline("UNKNOWN_FINGER");
-          setDetectionLabel("UNKNOWN_FINGER");
-          setVerificationBadge("Unregistered Fingerprint");
-          setStatusMsg("Invalid Fingerprint");
-          setLockerState("DENIED");
-        } else if (r.result === "UNASSIGNED") {
-          setHeadline("FINGER_MATCHED");
-          setDetectionLabel(`FINGER_MATCHED (Slot #${r.finger_id})`);
-          setVerificationBadge(`Slot #${r.finger_id} Unassigned`);
-          setStatusMsg(r.message || `Matched Slot #${r.finger_id}.`);
-          setLockerState("LOCKED");
-        } else {
-          setHeadline("DUOGUARD");
-          setDetectionLabel("Verification incomplete");
-          setVerificationBadge("Not Authorized");
-          setStatusMsg(r.message || "Verification incomplete. Please try again.");
-          setLockerState("DENIED");
-        }
+
+        // Classify via Render Flask backend (DB role check, history logging, silent duress SMS/Email + GPS)
+        (async () => {
+          const payload = {
+            device_id: "duoguard-locker-01",
+            challenge_id: "AUTO",
+            finger_id: typeof r.finger_id === "number" ? r.finger_id : -1,
+            confidence: r.confidence || 0,
+            event_uuid: r.event_uuid || `usb-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+          };
+          if (coordsRef.current.latitude !== null && coordsRef.current.longitude !== null) {
+            payload.latitude = coordsRef.current.latitude;
+            payload.longitude = coordsRef.current.longitude;
+          }
+
+          const res = await apiRequest("/api/challenges/usb-scan", {
+            method: "POST",
+            body: payload,
+            timeoutMs: 12000,
+          });
+
+          if (res.ok && res.data) {
+            const d = res.data;
+            if (d.lock_authorized) {
+              setUserName(d.user_name || "Authorized User");
+              setHeadline(d.headline || "ACCESS GRANTED");
+              setDetectionLabel("FINGER_MATCHED");
+              setVerificationBadge(`Slot #${r.finger_id} Verified`);
+              setStatusMsg(d.message || "Fingerprint Recognized");
+              setLockerState("OPEN");
+              if (r.finger_id > 0 && r.result !== "NORMAL") {
+                webSerial.sendCommand(`SET_ROLE:${r.finger_id}:NORMAL`);
+              }
+            } else if (d.verification_status === "NOT_REGISTERED") {
+              setHeadline("INVALID FINGERPRINT");
+              setDetectionLabel("UNKNOWN_FINGER");
+              setVerificationBadge("ACCESS DENIED");
+              setStatusMsg("Invalid Fingerprint");
+              setLockerState("DENIED");
+            } else {
+              // Silent duress or disabled fingerprint: neutral UI, keep locked, NO secret hint
+              setHeadline("DUOGUARD");
+              setDetectionLabel("Verification incomplete");
+              setVerificationBadge("Locker Secured");
+              setStatusMsg(d.message || "Verification incomplete. Please try again.");
+              setLockerState("DENIED");
+            }
+            return;
+          }
+
+          // Honest fallback if backend is unreachable
+          if (r.unlocked) {
+            setUserName(r.user_name || "Authorized User");
+            setHeadline(r.headline || "ACCESS GRANTED");
+            setDetectionLabel("FINGER_MATCHED");
+            setVerificationBadge(`Slot #${r.finger_id} Verified (Local USB)`);
+            setStatusMsg(r.message || "Fingerprint Recognized");
+            setLockerState("OPEN");
+          } else if (r.result === "INVALID") {
+            setHeadline("INVALID FINGERPRINT");
+            setDetectionLabel("UNKNOWN_FINGER");
+            setVerificationBadge("ACCESS DENIED");
+            setStatusMsg("Invalid Fingerprint");
+            setLockerState("DENIED");
+          } else if (r.result === "UNASSIGNED") {
+            setHeadline("FINGER_MATCHED");
+            setDetectionLabel(`FINGER_MATCHED (Slot #${r.finger_id})`);
+            setVerificationBadge(`Slot #${r.finger_id} Unassigned`);
+            setStatusMsg(r.message || `Matched Slot #${r.finger_id}.`);
+            setLockerState("LOCKED");
+          } else {
+            setHeadline("DUOGUARD");
+            setDetectionLabel("Verification incomplete");
+            setVerificationBadge("Locker Secured");
+            setStatusMsg(r.message || "Verification incomplete. Please try again.");
+            setLockerState("DENIED");
+          }
+        })();
       }
     });
     return unsub;
@@ -270,9 +356,15 @@ export default function LockerTerminalPage({ portalTitle = "BIOMETRIC LOCKER SCA
     setVerificationBadge("Verifying with sensor");
     setStatusMsg("Place your registered finger firmly on the AS608 sensor.");
 
+    const challengeBody = { device_id: "duoguard-locker-01" };
+    if (coordsRef.current.latitude !== null && coordsRef.current.longitude !== null) {
+      challengeBody.latitude = coordsRef.current.latitude;
+      challengeBody.longitude = coordsRef.current.longitude;
+    }
+
     const { ok, data } = await apiRequest("/api/challenges", {
       method: "POST",
-      body: { device_id: "duoguard-locker-01" },
+      body: challengeBody,
     });
 
     if (!ok) {
@@ -419,9 +511,25 @@ export default function LockerTerminalPage({ portalTitle = "BIOMETRIC LOCKER SCA
             </div>
             <p className="mb-2 text-light">{statusMsg}</p>
 
-            <div className="small text-secondary mb-3 dg-mono">
+            <div className="small text-secondary mb-2 dg-mono">
               Status: <span className="text-info">{detectionLabel}</span>
               {verificationBadge ? <> | Verification: <span className="text-light">{verificationBadge}</span></> : null}
+            </div>
+
+            <div className="d-flex justify-content-center align-items-center gap-2 mb-3">
+              <div className="form-check form-switch m-0">
+                <input
+                  className="form-check-input"
+                  type="checkbox"
+                  id="gpsSwitch"
+                  checked={gpsEnabled}
+                  onChange={(e) => requestBrowserLocation(e.target.checked)}
+                />
+                <label className="form-check-label small text-secondary dg-mono" htmlFor="gpsSwitch">
+                  <i className="bi bi-geo-alt me-1 text-info" />
+                  {gpsLabel}
+                </label>
+              </div>
             </div>
 
             {!hw.canScan && (
