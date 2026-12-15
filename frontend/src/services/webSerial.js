@@ -127,7 +127,9 @@ class DuoGuardWebSerial {
 
     try {
       const port = await navigator.serial.requestPort();
-      await port.open({ baudRate: 115200 });
+      if (!port.readable || !port.writable) {
+        await port.open({ baudRate: 115200 });
+      }
       try {
         await port.setSignals({ dataTerminalReady: false, requestToSend: false });
       } catch {

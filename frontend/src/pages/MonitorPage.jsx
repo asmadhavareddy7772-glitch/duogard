@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { webSerial } from "../services/webSerial";
 import {
   isWebSerialSupported,
   loadSavedRecords,
@@ -199,8 +200,13 @@ export default function MonitorPage() {
     setConnecting(true);
 
     try {
+      if (webSerial.connected) {
+        await webSerial.disconnect();
+      }
       const port = await navigator.serial.requestPort();
-      await port.open({ baudRate: 115200 });
+      if (!port.readable || !port.writable) {
+        await port.open({ baudRate: 115200 });
+      }
       try {
         await port.setSignals({ dataTerminalReady: false, requestToSend: false });
       } catch {
