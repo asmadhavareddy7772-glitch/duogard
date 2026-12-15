@@ -7,7 +7,7 @@ export default function NormalRegistrationPage() {
   const navigate = useNavigate();
   const [serialSnap, setSerialSnap] = useState(() => webSerial.getSnapshot());
   const [users, setUsers] = useState([]);
-  const [slots, setSlots] = useState({ capacity: 300, occupied_slots: [], available_slots: [] });
+  const [slots, setSlots] = useState({ capacity: 300, occupied_slots: [], available_slots: [], live_status: null });
   const [fingerprints, setFingerprints] = useState([]);
   const [fullName, setFullName] = useState("");
   const [userCode, setUserCode] = useState("");
@@ -65,14 +65,21 @@ export default function NormalRegistrationPage() {
     }
     if (sRes.ok) {
       setSlots(sRes.data);
-      if (sRes.data.available_slots?.length) setSelectedSlot(String(sRes.data.available_slots[0]));
+      const avail = sRes.data.available_slots || [];
+      if (avail.length) {
+        setSelectedSlot((prev) => (avail.includes(Number(prev)) ? prev : String(avail[0])));
+      }
     }
     if (fRes.ok) setFingerprints(fRes.data.fingerprints || []);
   };
 
   useEffect(() => {
     loadAll();
-  }, []);
+    const timer = setInterval(() => {
+      if (!serialSnap.connected) loadAll();
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [serialSnap.connected]);
 
   useEffect(() => {
     if (!job || (job.status !== "PENDING" && job.status !== "IN_PROGRESS")) return;
@@ -128,11 +135,36 @@ export default function NormalRegistrationPage() {
       await webSerial.sendCommand(`ENROLL_NORMAL:${slot}`);
       return;
     }
+
+    let targetUserId = parseInt(selectedUserId, 10);
+    if (!targetUserId) {
+      const typedName = fullName.trim();
+      if (!typedName) {
+        setErr("Select an existing user or enter a New User Name first.");
+        return;
+      }
+      const userRes = await apiRequest("/api/normal/users", {
+        method: "POST",
+        authArea: "normal",
+        body: { full_name: typedName, user_code: userCode, department },
+      });
+      if (!userRes.ok) {
+        setErr(userRes.data.error || "Could not create user.");
+        return;
+      }
+      targetUserId = userRes.data.user.id;
+      setSelectedUserId(String(targetUserId));
+      setFullName("");
+      setUserCode("");
+      setDepartment("");
+      loadAll();
+    }
+
     const res = await apiRequest("/api/normal/enroll", {
       method: "POST",
       authArea: "normal",
       body: {
-        user_id: parseInt(selectedUserId, 10),
+        user_id: targetUserId,
         finger_id: parseInt(selectedSlot, 10),
       },
     });
@@ -160,6 +192,8 @@ export default function NormalRegistrationPage() {
   };
 
   const usbNormalSlots = serialSnap.status.normal_slots || [];
+  const cloudLive = slots.live_status;
+  const cloudOnline = Boolean(cloudLive?.device_online && cloudLive?.sensor_status === "CONNECTED");
 
   return (
     <div className="container py-4">
@@ -186,14 +220,22 @@ export default function NormalRegistrationPage() {
         </div>
       </div>
 
-      <div className={`alert ${serialSnap.connected && serialSnap.status.sensor_connected ? "alert-success" : "alert-secondary"} py-2 small`}>
+      <div className={`alert ${(serialSnap.connected && serialSnap.status.sensor_connected) || cloudOnline ? "alert-success" : "alert-warning"} py-2 small`}>
         {serialSnap.connected ? (
           <>
             <strong>USB Offline Connected:</strong> Sensor {serialSnap.status.sensor_connected ? "Connected & Ready" : "Disconnected"} |{" "}
             Capacity: {slots.capacity} | Occupied: {slots.occupied_slots?.length || 0}
           </>
+        ) : cloudOnline ? (
+          <>
+            <strong>Hardware Bridge Online:</strong> {cloudLive.sensor_detail || "AS608 Connected & Ready"} |{" "}
+            Capacity: {slots.capacity} | Occupied: {slots.occupied_slots?.length || 0}
+          </>
         ) : (
-          <>Click <strong>Connect NodeMCU (USB)</strong> to enroll directly into your AS608 sensor without Wi-Fi or a backend server.</>
+          <>
+            <strong>Hardware Bridge Offline:</strong> Start <code>start_hardware_bridge.bat</code> on your laptop (with Render{" "}
+            <code>DEFAULT_DEVICE_SECRET</code> matching <code>.env</code>) before clicking Enroll.
+          </>
         )}
       </div>
 
@@ -209,10 +251,16 @@ export default function NormalRegistrationPage() {
         </div>
 
         <form onSubmit={handleStartEnroll} className="row g-2 align-items-end">
-          {serialSnap.connected ? (
+          {serialSnap.connected || users.length === 0 ? (
             <div className="col-md-5">
               <label className="form-label small text-secondary">User Name</label>
-              <input className="form-control dg-input" placeholder="e.g. User A" value={fullName} onChange={(e) => setFullName(e.target.value)} />
+              <input
+                className="form-control dg-input"
+                placeholder="Enter user name (e.g. Madhav)"
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                required={!serialSnap.connected}
+              />
             </div>
           ) : (
             <div className="col-md-5">
@@ -236,7 +284,7 @@ export default function NormalRegistrationPage() {
           </div>
 
           <div className="col-md-3">
-            <button disabled={!serialSnap.connected && !selectedUserId} className="btn btn-success w-100 fw-semibold">
+            <button disabled={!serialSnap.connected && !selectedUserId && !fullName.trim()} className="btn btn-success w-100 fw-semibold">
               <i className="bi bi-fingerprint me-1" /> Enroll (2 Scans)
             </button>
           </div>

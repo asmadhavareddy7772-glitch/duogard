@@ -6,7 +6,7 @@ import { webSerial } from "../services/webSerial";
 export default function DuressRegistrationPage() {
   const navigate = useNavigate();
   const [serialSnap, setSerialSnap] = useState(() => webSerial.getSnapshot());
-  const [slots, setSlots] = useState({ capacity: 300, occupied_slots: [], available_slots: [] });
+  const [slots, setSlots] = useState({ capacity: 300, occupied_slots: [], available_slots: [], live_status: null });
   const [fingerprints, setFingerprints] = useState([]);
   const [internalId, setInternalId] = useState("");
   const [selectedSlot, setSelectedSlot] = useState("1");
@@ -56,14 +56,21 @@ export default function DuressRegistrationPage() {
     }
     if (sRes.ok) {
       setSlots(sRes.data);
-      if (sRes.data.available_slots?.length) setSelectedSlot(String(sRes.data.available_slots[0]));
+      const avail = sRes.data.available_slots || [];
+      if (avail.length) {
+        setSelectedSlot((prev) => (avail.includes(Number(prev)) ? prev : String(avail[0])));
+      }
     }
     if (fRes.ok) setFingerprints(fRes.data.fingerprints || []);
   };
 
   useEffect(() => {
     loadAll();
-  }, []);
+    const timer = setInterval(() => {
+      if (!serialSnap.connected) loadAll();
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [serialSnap.connected]);
 
   useEffect(() => {
     if (!job || (job.status !== "PENDING" && job.status !== "IN_PROGRESS")) return;
@@ -126,6 +133,8 @@ export default function DuressRegistrationPage() {
   };
 
   const usbSecretSlots = serialSnap.status.secret_slots || [];
+  const cloudLive = slots.live_status;
+  const cloudOnline = Boolean(cloudLive?.device_online && cloudLive?.sensor_status === "CONNECTED");
 
   return (
     <div className="container py-4">
@@ -152,14 +161,22 @@ export default function DuressRegistrationPage() {
         </div>
       </div>
 
-      <div className={`alert ${serialSnap.connected && serialSnap.status.sensor_connected ? "alert-success" : "alert-secondary"} py-2 small`}>
+      <div className={`alert ${(serialSnap.connected && serialSnap.status.sensor_connected) || cloudOnline ? "alert-success" : "alert-warning"} py-2 small`}>
         {serialSnap.connected ? (
           <>
             <strong>USB Offline Connected:</strong> Sensor {serialSnap.status.sensor_connected ? "Connected & Ready" : "Disconnected"} |{" "}
             Capacity: {slots.capacity} | Occupied: {slots.occupied_slots?.length || 0}
           </>
+        ) : cloudOnline ? (
+          <>
+            <strong>Hardware Bridge Online:</strong> {cloudLive.sensor_detail || "AS608 Connected & Ready"} |{" "}
+            Capacity: {slots.capacity} | Occupied: {slots.occupied_slots?.length || 0}
+          </>
         ) : (
-          <>Click <strong>Connect NodeMCU (USB)</strong> to enroll directly into your AS608 sensor without Wi-Fi or a backend server.</>
+          <>
+            <strong>Hardware Bridge Offline:</strong> Start <code>start_hardware_bridge.bat</code> on your laptop (with Render{" "}
+            <code>DEFAULT_DEVICE_SECRET</code> matching <code>.env</code>) before clicking Enroll Secret.
+          </>
         )}
       </div>
 
