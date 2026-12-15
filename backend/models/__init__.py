@@ -294,7 +294,7 @@ class SystemSetting(Base):
 def setup_database(app) -> None:
     """Create engine, bind scoped session, create tables, and seed defaults."""
     db_url = app.config["DATABASE_URL"]
-    connect_args = {"check_same_thread": False} if db_url.startswith("sqlite") else {}
+    connect_args = {"check_same_thread": False} if db_url.startswith("sqlite") else {"connect_timeout": 10}
     engine = create_engine(
         db_url,
         echo=app.config.get("SQLALCHEMY_ECHO", False),

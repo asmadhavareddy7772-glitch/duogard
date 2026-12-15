@@ -50,6 +50,7 @@ class DuoGuardWebSerial {
     this.incidents = loadJson(STORAGE_INCIDENTS_KEY, []);
     this.listeners = new Set();
     this._readLoopActive = false;
+    this._lastOutcomeAt = 0;
 
     if (typeof navigator !== "undefined" && navigator.serial) {
       navigator.serial.addEventListener("disconnect", (ev) => {
@@ -319,7 +320,7 @@ class DuoGuardWebSerial {
         break;
 
       case "WAITING_FOR_FINGER":
-        if (this.status.sensor_connected) {
+        if (this.status.sensor_connected && Date.now() - this._lastOutcomeAt > 3000) {
           this.deviceState = "WAITING_FOR_FINGER";
           this.scanStage = "WAITING_FOR_FINGER";
           this.deviceMessage = "Waiting for finger on AS608 sensor...";
@@ -361,6 +362,7 @@ class DuoGuardWebSerial {
         const unlocked = Boolean(msg.unlocked ?? (role === "NORMAL"));
         const matchedName = fid && this.slotNames[String(fid)] ? this.slotNames[String(fid)] : `Slot #${fid}`;
 
+        this._lastOutcomeAt = Date.now();
         this.deviceState = "FINGER_MATCHED";
         this.scanStage = "FINGER_MATCHED";
         this.deviceMessage = unlocked ? `Access granted (${matchedName})` : `Matched Slot #${fid}`;
@@ -419,6 +421,7 @@ class DuoGuardWebSerial {
       }
 
       case "UNKNOWN_FINGER":
+        this._lastOutcomeAt = Date.now();
         this.deviceState = "UNKNOWN_FINGER";
         this.scanStage = "UNKNOWN_FINGER";
         this.deviceMessage = msg.message || "Invalid Fingerprint (not registered)";
@@ -471,6 +474,7 @@ class DuoGuardWebSerial {
       }
 
       case "ENROLL_SUCCESS":
+        this._lastOutcomeAt = Date.now();
         this.deviceState = "ENROLL_SUCCESS";
         this.scanStage = "ENROLL_SUCCESS";
         this.enrollProgress = null;
@@ -485,6 +489,7 @@ class DuoGuardWebSerial {
         break;
 
       case "ENROLL_FAILED":
+        this._lastOutcomeAt = Date.now();
         this.deviceState = "ENROLL_FAILED";
         this.scanStage = "ENROLL_FAILED";
         this.enrollProgress = null;

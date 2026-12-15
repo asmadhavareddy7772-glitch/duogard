@@ -36,6 +36,7 @@ export default function MonitorPage() {
   const readerRef = useRef(null);
   const writerRef = useRef(null);
   const readingRef = useRef(false);
+  const lastResultAtRef = useRef(0);
 
   const freeSlots = useMemo(() => {
     const occ = new Set(occupiedSlots);
@@ -145,12 +146,16 @@ export default function MonitorPage() {
       setSensorStatus("CONNECTED");
       if (typeof payload.capacity === "number") setSensorCapacity(payload.capacity);
       if (Array.isArray(payload.occupied)) setOccupiedSlots(payload.occupied);
-      setScanStatus("WAITING_FOR_FINGER — Place finger on sensor");
+      if (Date.now() - lastResultAtRef.current > 3000) {
+        setScanStatus("WAITING_FOR_FINGER — Place finger on sensor");
+      }
     } else if (ev === "SENSOR_DISCONNECTED" || ev === "SENSOR_ERROR") {
       setSensorStatus("DISCONNECTED");
       setScanStatus(payload.message || "SENSOR_ERROR — AS608 disconnected (check D6 RX, D5 TX, 3.3V, GND)");
     } else if (ev === "WAITING_FOR_FINGER") {
-      setScanStatus("WAITING_FOR_FINGER — Place finger on sensor");
+      if (Date.now() - lastResultAtRef.current > 3000) {
+        setScanStatus("WAITING_FOR_FINGER — Place finger on sensor");
+      }
     } else if (ev === "FINGER_DETECTED") {
       setScanStatus("FINGER_DETECTED — Preparing capture...");
       appendRecord("—", "Finger detected", "Detected");
@@ -161,10 +166,12 @@ export default function MonitorPage() {
     } else if (ev === "VERIFYING") {
       setScanStatus("VERIFYING — Matching against AS608 database...");
     } else if (ev === "FINGER_MATCHED") {
+      lastResultAtRef.current = Date.now();
       const fid = payload.finger_id;
       setScanStatus(`FINGER_MATCHED — Fingerprint ID #${fid}`);
       appendRecord(fid, "Finger matched", "Recognized");
     } else if (ev === "UNKNOWN_FINGER") {
+      lastResultAtRef.current = Date.now();
       setScanStatus("UNKNOWN_FINGER — Invalid Fingerprint (not registered)");
       appendRecord("—", "Unknown fingerprint", "Not recognized");
     } else if (ev === "SCAN_UNCLEAR" || ev === "CAPTURE_FAILED") {
@@ -178,11 +185,13 @@ export default function MonitorPage() {
       setEnrollMessageType("info");
       setEnrollMessage(`Slot #${payload.finger_id} (${payload.step}): ${payload.message}`);
     } else if (ev === "ENROLL_SUCCESS") {
+      lastResultAtRef.current = Date.now();
       setEnrolling(false);
       setEnrollMessageType("success");
       setEnrollMessage(`ENROLL_SUCCESS — Fingerprint enrolled and verified at Slot #${payload.finger_id}!`);
       appendRecord(payload.finger_id, "Fingerprint enrolled", "Enrolled");
     } else if (ev === "ENROLL_FAILED") {
+      lastResultAtRef.current = Date.now();
       setEnrolling(false);
       setEnrollMessageType("danger");
       setEnrollMessage(payload.message || "ENROLL_FAILED — Enrollment failed.");
