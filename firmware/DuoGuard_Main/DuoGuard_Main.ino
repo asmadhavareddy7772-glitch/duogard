@@ -54,6 +54,7 @@ SoftwareSerial rawFingerSerial(FP_RX_PIN, FP_TX_PIN);
 DuoGuardFingerStream fingerStream(rawFingerSerial);
 Adafruit_Fingerprint finger = Adafruit_Fingerprint(&fingerStream);
 bool sensorReady = false;
+uint8_t sensorCommFailStreak = 0;
 String sensorStatusStr = "DISCONNECTED";
 String sensorDetailStr = "Probing AS608 UART...";
 uint16_t sensorCapacity = 300;
@@ -73,6 +74,14 @@ unsigned long lastAutoScanDoneMs = 0;
 String activeChallengeId = "";
 String lastSubmittedChallengeId = "";
 String lastFingerDetectedChId = "";
+
+String serialRxBuf = "";
+String pendingUsbWorkJson = "";
+bool hasUsbBridgeEventResp = false;
+String usbBridgeEventResp = "";
+
+void handleWorkResponseJson(const String &resp);
+void pollUsbBridgeSerial();
 
 void updateOled(const char *line1, const char *line2 = "") {
   if (oledReady) oled.showStatus("DUOGUARD LOCKER", line1, line2);
@@ -156,6 +165,7 @@ bool probeSensorHealth(bool reloadSlotsOnRecover = false) {
   bool prevReady = sensorReady;
   if (finger.verifyPassword()) {
     sensorReady = true;
+    sensorCommFailStreak = 0;
     sensorStatusStr = "CONNECTED";
     if (finger.getParameters() == FINGERPRINT_OK && finger.capacity >= 16 && finger.capacity <= 1000) {
       sensorCapacity = finger.capacity;
@@ -332,10 +342,17 @@ int signedRequest(const char *method, const char *path, const String &body, Stri
 
 void sendHeartbeat() {
   const char *lockStat = LOCK_RELAY_ATTACHED ? "RELAY_ARMED" : "SIMULATED_NO_ACTUATOR";
+#if USB_BRIDGE_MODE
+  String wifiStatus = "USB_BRIDGE";
+  String wifiSsid = "USB-COM";
+  String localIp = "USB-SERIAL";
+  int rssi = 0;
+#else
   String wifiStatus = (WiFi.status() == WL_CONNECTED) ? "CONNECTED" : "DISCONNECTED";
   String wifiSsid = (WiFi.status() == WL_CONNECTED) ? WiFi.SSID() : "";
   String localIp = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "";
   int rssi = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0;
+#endif
 
   String payload = String("{\"firmware_version\":\"") + FIRMWARE_VER +
                    "\",\"sensor_status\":\"" + sensorStatusStr +
@@ -352,27 +369,37 @@ void sendHeartbeat() {
                    ",\"occupied_slots\":" + occupiedSlotsJson + "}";
   String resp;
   emitSerialBridge("heartbeat", payload);
+#if !USB_BRIDGE_MODE
   if (WiFi.status() == WL_CONNECTED) {
     signedRequest("POST", "/api/device/heartbeat", payload, resp);
   }
+#endif
 }
 
 void reportScanStatus(const char *stage, const char *msg, const String &chId, const String &jobId) {
   currentScanStage = String(stage);
   currentScanMessage = String(msg);
+#if USB_BRIDGE_MODE
+  String wifiStatus = "USB_BRIDGE";
+#else
   if (WiFi.status() != WL_CONNECTED) return;
+  String wifiStatus = (WiFi.status() == WL_CONNECTED) ? "CONNECTED" : "DISCONNECTED";
+#endif
 
   String payload = String("{\"sensor_status\":\"") + sensorStatusStr +
                    "\",\"sensor_detail\":\"" + sensorDetailStr +
-                   "\",\"wifi_status\":\"" + ((WiFi.status() == WL_CONNECTED) ? "CONNECTED" : "DISCONNECTED") +
+                   "\",\"wifi_status\":\"" + wifiStatus +
                    "\",\"scan_stage\":\"" + currentScanStage +
                    "\",\"scan_message\":\"" + currentScanMessage + "\"";
   if (chId.length() > 0) payload += String(",\"challenge_id\":\"") + chId + "\"";
   if (jobId.length() > 0) payload += String(",\"job_id\":\"") + jobId + "\"";
   payload += "}";
 
+  emitSerialBridge("scan_status", payload);
+#if !USB_BRIDGE_MODE
   String resp;
   signedRequest("POST", "/api/device/scan-status", payload, resp);
+#endif
 }
 
 void waitForFingerRemoval() {
@@ -388,16 +415,26 @@ void waitForFingerRemoval() {
 bool captureStep(uint8_t slot, const char *oledLine, unsigned long timeoutMs, const String &jobId, const char *detectStage) {
   updateOled(oledLine, "Keep finger steady");
   unsigned long start = millis();
+  uint8_t errStreak = 0;
   while (millis() - start < timeoutMs) {
+#if !USB_BRIDGE_MODE
     portal.handleClients();
+#else
+    pollUsbBridgeSerial();
+#endif
     uint8_t p = finger.getImage();
     if (p == FINGERPRINT_PACKETRECIEVEERR) {
+      if (++errStreak < 4) {
+        delay(40);
+        continue;
+      }
       sensorReady = false;
       sensorStatusStr = "COMM_ERROR";
       sensorDetailStr = "AS608 communication error during enrollment";
       reportScanStatus("SENSOR_COMM_ERROR", "Sensor communication error during enrollment", "", jobId);
       return false;
     }
+    errStreak = 0;
     if (p == FINGERPRINT_OK) {
       reportScanStatus(detectStage, "Finger detected - processing template", "", jobId);
       if (finger.image2Tz(slot) == FINGERPRINT_OK) return true;
@@ -458,11 +495,14 @@ void handleEnrollmentJob(const String &jobId, uint16_t fingerId) {
                 "\",\"status\":\"" + (ok ? "COMPLETED" : "FAILED") +
                 "\",\"occupied_slots\":" + occupiedSlotsJson +
                 ",\"error_message\":\"" + errMsg + "\"}";
+  emitSerialBridge("enrollment_result", body);
+#if !USB_BRIDGE_MODE
   String resp;
   signedRequest("POST", "/api/device/enrollment-result", body, resp);
+#endif
   updateOled(ok ? "Enroll Complete" : "Enroll Failed", ok ? "Slot synced" : errMsg.c_str());
   delay(1500);
-  updateOled("Locker Standby", "Online & Armed");
+  updateOled("Locker Standby", USB_BRIDGE_MODE ? "USB Bridge Ready" : "Online & Armed");
 }
 
 void submitScanResult(const String &challengeId, int fingerId, int confidence) {
@@ -481,11 +521,27 @@ void submitScanResult(const String &challengeId, int fingerId, int confidence) {
   Serial.println("EVENT_SENT");
   String resp;
   int code = -1;
+#if USB_BRIDGE_MODE
+  hasUsbBridgeEventResp = false;
+  usbBridgeEventResp = "";
+  emitSerialBridge("fingerprint_event", payload);
+  unsigned long waitStart = millis();
+  while (!hasUsbBridgeEventResp && (millis() - waitStart < 15000UL)) {
+    pollUsbBridgeSerial();
+    delay(25);
+    yield();
+  }
+  if (hasUsbBridgeEventResp) {
+    code = 200;
+    resp = usbBridgeEventResp;
+  }
+#else
   for (int i = 0; i < 2; i++) {
     code = signedRequest("POST", "/api/device/fingerprint-event", payload, resp);
     if (code > 0) break;
     delay(250);
   }
+#endif
 
   if (code == 200) {
     Serial.println("EVENT_ACCEPTED");
@@ -509,7 +565,7 @@ void submitScanResult(const String &challengeId, int fingerId, int confidence) {
     Serial.println(code);
     // Fail securely: never unlock on backend/network error or duplicate rejection
     setLockState(false);
-    updateOled("Backend Error", "Locker Secured");
+    updateOled(USB_BRIDGE_MODE ? "Bridge Timeout" : "Backend Error", "Locker Secured");
     delay(1400);
   }
 
@@ -519,7 +575,7 @@ void submitScanResult(const String &challengeId, int fingerId, int confidence) {
   lastFingerDetectedChId = "";
   currentScanStage = "IDLE";
   currentScanMessage = "";
-  updateOled("Locker Standby", "Online & Armed");
+  updateOled("Locker Standby", USB_BRIDGE_MODE ? "USB Bridge Ready" : "Online & Armed");
   sendHeartbeat();
 }
 
@@ -541,8 +597,15 @@ void scanFingerForChallenge() {
   }
 
   uint8_t p = finger.getImage();
-  if (p == FINGERPRINT_NOFINGER) return;
+  if (p == FINGERPRINT_NOFINGER) {
+    sensorCommFailStreak = 0;
+    return;
+  }
   if (p == FINGERPRINT_PACKETRECIEVEERR) {
+    if (++sensorCommFailStreak < 3) {
+      delay(40);
+      return;
+    }
     sensorReady = false;
     sensorStatusStr = "COMM_ERROR";
     sensorDetailStr = "AS608 packet error on UART (check D6/D5 & 3.3V power)";
@@ -553,6 +616,7 @@ void scanFingerForChallenge() {
     return;
   }
   if (p != FINGERPRINT_OK) return;
+  sensorCommFailStreak = 0;
 
   Serial.println("FINGER_DETECTED");
   if (lastFingerDetectedChId != targetCh) {
@@ -592,17 +656,7 @@ void scanFingerForChallenge() {
   }
 }
 
-void pollPendingWork() {
-  String resp;
-  int code = signedRequest("GET", "/api/device/pending-work", "", resp);
-  if (code <= 0) {
-    if (httpFailStreak >= 2) {
-      updateOled("Server Offline", "Retrying Flask...");
-    }
-    return;
-  }
-  if (code != 200) return;
-
+void handleWorkResponseJson(const String &resp) {
   String workType = extractJsonString(resp, "work_type");
   if (workType == "ENROLL") {
     activeChallengeId = "";
@@ -630,8 +684,43 @@ void pollPendingWork() {
       currentScanStage = "IDLE";
       currentScanMessage = "";
     }
-    updateOled("Locker Standby", sensorReady ? "Online & Armed" : "Sensor Offline");
+    updateOled("Locker Standby", sensorReady ? (USB_BRIDGE_MODE ? "USB Bridge Ready" : "Online & Armed") : "Sensor Offline");
   }
+}
+
+void pollUsbBridgeSerial() {
+  while (Serial.available() > 0) {
+    char c = (char)Serial.read();
+    if (c == '\r') continue;
+    if (c == '\n') {
+      String line = serialRxBuf;
+      serialRxBuf = "";
+      line.trim();
+      if (line.startsWith("@@DG_EVENT_RESP:")) {
+        usbBridgeEventResp = line.substring(16);
+        hasUsbBridgeEventResp = true;
+      } else if (line.startsWith("@@DG_WORK:")) {
+        pendingUsbWorkJson = line.substring(10);
+      } else if (line == "@@DG_PING") {
+        sendHeartbeat();
+      }
+    } else if (serialRxBuf.length() < 512) {
+      serialRxBuf += c;
+    }
+  }
+}
+
+void pollPendingWork() {
+  String resp;
+  int code = signedRequest("GET", "/api/device/pending-work", "", resp);
+  if (code <= 0) {
+    if (httpFailStreak >= 2) {
+      updateOled("Server Offline", "Retrying Flask...");
+    }
+    return;
+  }
+  if (code != 200) return;
+  handleWorkResponseJson(resp);
 }
 
 void setup() {
@@ -645,7 +734,14 @@ void setup() {
   WiFi.disconnect();
   delay(80);
 
+#if USB_BRIDGE_MODE
+  WiFi.mode(WIFI_OFF);
+  delay(10);
+  Serial.println("USB_BRIDGE_MODE_ACTIVE");
+#else
   portal.begin();
+#endif
+
   oledReady = oled.begin(OLED_SDA_PIN, OLED_SCL_PIN);
   updateOled("DuoGuard Starting", "Initializing...");
 
@@ -663,11 +759,15 @@ void setup() {
     updateOled("Sensor Ready", "Reading slots...");
     refreshSensorSlotInventory();
     Serial.println("WAITING_FOR_FINGER");
+    updateOled("Locker Standby", USB_BRIDGE_MODE ? "USB Bridge Ready" : "Sensor Ready");
   } else {
     Serial.println(String("SENSOR_ERROR: ") + sensorDetailStr);
     updateOled("Sensor Offline", "Check D6/D5/3V3");
   }
 
+#if USB_BRIDGE_MODE
+  sendHeartbeat();
+#else
   // Non-blocking Wi-Fi start (joins saved SSID within 14s if reachable, else opens SoftAP + keeps retrying)
   if (portal.hasSavedSsid()) {
     Serial.println("WIFI_CONNECTING");
@@ -688,9 +788,35 @@ void setup() {
     }
   }
   manageNetworkNonBlocking();
+#endif
 }
 
 void loop() {
+#if USB_BRIDGE_MODE
+  pollUsbBridgeSerial();
+  if (pendingUsbWorkJson.length() > 0) {
+    String work = pendingUsbWorkJson;
+    pendingUsbWorkJson = "";
+    handleWorkResponseJson(work);
+  }
+
+  unsigned long now = millis();
+  if (activeChallengeId.length() == 0 && (now - lastSensorCheckMs >= 4000UL)) {
+    lastSensorCheckMs = now;
+    bool prev = sensorReady;
+    probeSensorHealth(true);
+    if (prev != sensorReady) {
+      sendHeartbeat();
+    }
+  }
+  if (now - lastHeartbeatMs >= 4000UL) {
+    lastHeartbeatMs = now;
+    sendHeartbeat();
+  }
+  scanFingerForChallenge();
+  delay(40);
+  yield();
+#else
   // Hold NodeMCU FLASH button (D3) ~2s anytime to open DuoGuard-Setup portal
   if (digitalRead(SETUP_BTN_PIN) == LOW) {
     unsigned long heldStart = millis();
@@ -736,5 +862,6 @@ void loop() {
     delay(30);
   }
   yield();
+#endif
 }
 

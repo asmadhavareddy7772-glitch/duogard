@@ -407,6 +407,8 @@ def seed_defaults(app, db_session) -> None:
             )
             db_session.add(device)
             db_session.flush()
+        elif app.config.get("DEFAULT_DEVICE_SECRET"):
+            device.device_secret = app.config["DEFAULT_DEVICE_SECRET"]
 
         dev_stat = db_session.scalar(
             select(DeviceStatus).where(DeviceStatus.device_id == dev_id)

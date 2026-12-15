@@ -2,7 +2,14 @@
 #define DUOGUARD_CONFIG_H
 
 // ============================================================================
-// 1. UNIVERSAL WI-FI CREDENTIALS (2.4 GHz Wi-Fi / Mobile Hotspot)
+// 0. HARDWARE TRANSPORT MODE
+// ============================================================================
+// true  = USB-to-Render Bridge (COM port -> Python relay -> Render Cloud, NO Wi-Fi needed)
+// false = Direct ESP8266 Wi-Fi mode (2.4 GHz Wi-Fi -> LAN HTTP server)
+#define USB_BRIDGE_MODE true
+
+// ============================================================================
+// 1. UNIVERSAL WI-FI CREDENTIALS (used only when USB_BRIDGE_MODE is false)
 // ============================================================================
 // Leave "" to configure any 2.4 GHz network via phone at "DuoGuard-Setup" (192.168.4.1)
 #define WIFI_SSID       ""
@@ -23,7 +30,7 @@
 // ============================================================================
 #define DEVICE_ID       "duoguard-locker-01"
 #define DEVICE_SECRET   "replace-with-random-device-hmac-secret"
-#define FIRMWARE_VER    "duoguard-main-2.3"
+#define FIRMWARE_VER    "duoguard-main-2.4-usb"
 
 // ============================================================================
 // 4. VERIFIED HARDWARE PINS
