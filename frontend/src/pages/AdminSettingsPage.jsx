@@ -17,6 +17,8 @@ export default function AdminSettingsPage() {
     site_location_label: "",
   });
   const [providers, setProviders] = useState({ sms_configured: false, sms_provider: "twilio", smtp_configured: false });
+  const [testResult, setTestResult] = useState(null);
+  const [testingAlerts, setTestingAlerts] = useState(false);
   const [auditLogs, setAuditLogs] = useState([]);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
@@ -70,6 +72,23 @@ export default function AdminSettingsPage() {
     }
   };
 
+  const handleTestAlerts = async () => {
+    setTestingAlerts(true);
+    setTestResult(null);
+    const res = await apiRequest("/api/settings/test-alerts", {
+      method: "POST",
+      authArea: "admin",
+      timeoutMs: 25000,
+    });
+    setTestingAlerts(false);
+    if (res.ok) {
+      setTestResult(res.data);
+      load();
+    } else {
+      setErr(res.data.error || "Alert test request failed.");
+    }
+  };
+
   return (
     <AdminLayout title="System Settings & Audit Logs" subtitle="Alert recipients, verified locker coordinates, and security audit trail">
       <div className="row g-4 mb-4">
@@ -79,14 +98,36 @@ export default function AdminSettingsPage() {
             {msg && <div className="alert alert-success py-2 small">{msg}</div>}
             {err && <div className="alert alert-danger py-2 small">{err}</div>}
 
-            <div className="d-flex flex-wrap gap-2 mb-3">
+            <div className="d-flex flex-wrap align-items-center gap-2 mb-3">
               <span className={`badge ${providers.sms_configured ? "dg-badge-normal" : "dg-badge-unknown"}`}>
-                SMS ({providers.sms_provider}): {providers.sms_configured ? "Configured" : "Set creds in .env"}
+                SMS ({providers.sms_provider}): {providers.sms_configured ? "Configured" : "Set creds in Render Env"}
               </span>
               <span className={`badge ${providers.smtp_configured ? "dg-badge-normal" : "dg-badge-unknown"}`}>
-                SMTP Email: {providers.smtp_configured ? "Configured" : "Set creds in .env"}
+                SMTP Email: {providers.smtp_configured ? "Configured" : "Set creds in Render Env"}
               </span>
+              <button type="button" onClick={handleTestAlerts} disabled={testingAlerts} className="btn btn-outline-info btn-sm ms-auto">
+                {testingAlerts ? "Testing..." : "Test SMS & Email Now"}
+              </button>
             </div>
+
+            {testResult && (
+              <div className="alert alert-dark border border-info-subtle py-2 small dg-mono mb-3">
+                <div>
+                  <strong>SMS:</strong>{" "}
+                  <span className={testResult.sms?.status === "DELIVERED" ? "text-success" : "text-danger"}>
+                    {testResult.sms?.status}
+                  </span>{" "}
+                  — {testResult.sms?.detail}
+                </div>
+                <div className="mt-1">
+                  <strong>Email:</strong>{" "}
+                  <span className={testResult.email?.status === "DELIVERED" ? "text-success" : "text-danger"}>
+                    {testResult.email?.status}
+                  </span>{" "}
+                  — {testResult.email?.detail}
+                </div>
+              </div>
+            )}
 
             <form onSubmit={handleSave} className="d-grid gap-2">
               <label className="small text-secondary">Alert SMS Recipient</label>

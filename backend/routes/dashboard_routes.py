@@ -17,7 +17,15 @@ from backend.models import (
     utc_now_ts,
 )
 from backend.services.location_service import is_valid_coordinates
-from backend.services.notification_service import is_sms_configured, is_smtp_configured
+from backend.services.notification_service import (
+    format_email_message,
+    format_sms_message,
+    is_sms_configured,
+    is_smtp_configured,
+    send_email_smtp,
+    send_sms_fast2sms,
+    send_sms_twilio,
+)
 from backend.services.security_service import (
     get_live_device_snapshot,
     get_setting_int,
@@ -440,4 +448,54 @@ def update_settings():
     )
     db.commit()
     return get_settings()
+
+
+@dashboard_bp.post("/settings/test-alerts")
+@require_roles("SUPER_ADMIN")
+def test_alert_channels():
+    """Run an explicit administrator test of configured SMS and Email notification providers."""
+    cfg = current_app.config
+    sms_to = get_setting_str("alert_sms_to", cfg.get("ALERT_SMS_TO", "+919441282219"))
+    email_to = get_setting_str("alert_email_to", cfg.get("ALERT_EMAIL_TO", "resivedalertinformation@gmail.com"))
+    info = {
+        "incident_code": "DIAG-TEST-01",
+        "device_id": cfg.get("DEFAULT_DEVICE_ID", "duoguard-locker-01"),
+        "device_name": cfg.get("DEFAULT_DEVICE_NAME", "DuoGuard Locker 01"),
+        "date_str": utc_now_iso()[:10],
+        "time_str": utc_now_iso()[11:19] + " UTC",
+        "latitude": None,
+        "longitude": None,
+        "location_source": "DIAGNOSTIC_TEST",
+        "maps_url": "",
+    }
+
+    sms_ok, sms_provider = is_sms_configured(cfg)
+    if not sms_ok:
+        sms_res = {"status": "FAILED", "detail": f"Missing {sms_provider.upper()} credentials in environment variables."}
+    else:
+        try:
+            txt = format_sms_message(info)
+            detail = send_sms_fast2sms(cfg, sms_to, txt) if sms_provider == "fast2sms" else send_sms_twilio(cfg, sms_to, txt)
+            sms_res = {"status": "DELIVERED", "detail": detail}
+        except Exception as exc:
+            sms_res = {"status": "FAILED", "detail": f"{type(exc).__name__}: {str(exc)[:220]}"}
+
+    if not is_smtp_configured(cfg):
+        email_res = {"status": "FAILED", "detail": "Missing SMTP_USERNAME / SMTP_PASSWORD in environment variables."}
+    else:
+        try:
+            subj, body = format_email_message(info)
+            detail = send_email_smtp(cfg, email_to, subj, body)
+            email_res = {"status": "DELIVERED", "detail": detail}
+        except Exception as exc:
+            email_res = {"status": "FAILED", "detail": f"{type(exc).__name__}: {str(exc)[:220]}"}
+
+    record_audit_log(
+        actor_type="ADMIN",
+        actor_id=g.admin.username,
+        action="TEST_ALERTS_EXECUTED",
+        target="notification_channels",
+        details=f"SMS={sms_res['status']}, EMAIL={email_res['status']}",
+    )
+    return jsonify({"sms": sms_res, "email": email_res})
 

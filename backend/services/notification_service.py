@@ -96,12 +96,16 @@ def send_sms_twilio(cfg, recipient: str, text: str) -> str:
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=10) as resp:
-        body = resp.read().decode("utf-8", errors="replace")
-        if resp.status not in (200, 201):
-            raise RuntimeError(f"Twilio HTTP {resp.status}: {body[:160]}")
-        parsed = json.loads(body) if body else {}
-        return f"Twilio SID={parsed.get('sid', 'accepted')}"
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+            if resp.status not in (200, 201):
+                raise RuntimeError(f"Twilio HTTP {resp.status}: {body[:180]}")
+            parsed = json.loads(body) if body else {}
+            return f"Twilio SID={parsed.get('sid', 'accepted')}"
+    except urllib.error.HTTPError as err:
+        err_body = err.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Twilio HTTP {err.code}: {err_body[:180]}") from err
 
 
 def send_sms_fast2sms(cfg, recipient: str, text: str) -> str:
@@ -121,14 +125,18 @@ def send_sms_fast2sms(cfg, recipient: str, text: str) -> str:
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=10) as resp:
-        body = resp.read().decode("utf-8", errors="replace")
-        if resp.status != 200:
-            raise RuntimeError(f"Fast2SMS HTTP {resp.status}: {body[:160]}")
-        parsed = json.loads(body) if body else {}
-        if parsed.get("return") is not True:
-            raise RuntimeError(f"Fast2SMS rejected: {parsed.get('message', body[:120])}")
-        return f"Fast2SMS request_id={parsed.get('request_id', 'ok')}"
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+            if resp.status != 200:
+                raise RuntimeError(f"Fast2SMS HTTP {resp.status}: {body[:180]}")
+            parsed = json.loads(body) if body else {}
+            if parsed.get("return") is not True:
+                raise RuntimeError(f"Fast2SMS rejected: {parsed.get('message', body[:140])}")
+            return f"Fast2SMS request_id={parsed.get('request_id', 'ok')}"
+    except urllib.error.HTTPError as err:
+        err_body = err.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Fast2SMS HTTP {err.code}: {err_body[:180]}") from err
 
 
 def send_email_smtp(cfg, recipient: str, subject: str, body_text: str) -> str:
@@ -144,12 +152,12 @@ def send_email_smtp(cfg, recipient: str, subject: str, body_text: str) -> str:
     use_tls = bool(cfg.get("SMTP_USE_TLS", True))
     ctx = ssl.create_default_context()
 
-    if port == 465 and not use_tls:
-        with smtplib.SMTP_SSL(cfg["SMTP_HOST"], port, context=ctx, timeout=10) as srv:
+    if port == 465:
+        with smtplib.SMTP_SSL(cfg["SMTP_HOST"], port, context=ctx, timeout=12) as srv:
             srv.login(cfg["SMTP_USERNAME"], cfg["SMTP_PASSWORD"])
             refused = srv.send_message(msg)
     else:
-        with smtplib.SMTP(cfg["SMTP_HOST"], port, timeout=10) as srv:
+        with smtplib.SMTP(cfg["SMTP_HOST"], port, timeout=12) as srv:
             if use_tls:
                 srv.starttls(context=ctx)
             srv.login(cfg["SMTP_USERNAME"], cfg["SMTP_PASSWORD"])
