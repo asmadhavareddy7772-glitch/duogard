@@ -334,5 +334,28 @@ def test_usb_web_serial_flow_and_rbac(tmp_path):
         assert incs[0]["location_source"] == "BROWSER_GPS"
 
 
+def test_settings_test_alerts_endpoint(tmp_path):
+    """Verify POST /api/settings/test-alerts executes cleanly without missing imports."""
+    app = create_app(
+        {
+            "TESTING": True,
+            "TESTING_DISABLE_RATE_LIMIT": True,
+            "REQUIRE_ADMIN_LOGIN": False,
+            "SECRET_KEY": "test-secret",
+            "DEFAULT_DEVICE_ID": "duoguard-locker-01",
+            "DEFAULT_DEVICE_SECRET": "test-dev-sec",
+            "DATABASE_URL": f"sqlite:///{(tmp_path / 'test_alerts.db').as_posix()}",
+        }
+    )
+
+    with app.test_client() as c:
+        res = c.post("/api/settings/test-alerts", json={})
+        assert res.status_code == 200
+        body = res.get_json()
+        assert body["sms"]["status"] in ("DELIVERED", "FAILED")
+        assert body["email"]["status"] in ("DELIVERED", "FAILED")
+
+
+
 
 
