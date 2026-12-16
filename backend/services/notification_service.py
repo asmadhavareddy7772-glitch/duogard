@@ -21,6 +21,18 @@ def is_smtp_configured(cfg) -> bool:
     )
 
 
+def is_email_configured(cfg) -> tuple[bool, str]:
+    if cfg.get("EMAIL_WEBHOOK_URL"):
+        return True, "email_webhook"
+    if cfg.get("RESEND_API_KEY"):
+        return True, "resend"
+    if cfg.get("BREVO_API_KEY") and (cfg.get("ALERT_EMAIL_FROM") or cfg.get("SMTP_USERNAME")):
+        return True, "brevo"
+    if is_smtp_configured(cfg):
+        return True, "smtp"
+    return False, "smtp"
+
+
 def is_sms_configured(cfg) -> tuple[bool, str]:
     provider = (cfg.get("SMS_PROVIDER") or "twilio").lower()
     if provider == "fast2sms":
@@ -78,13 +90,10 @@ def format_email_message(info: dict) -> tuple[str, str]:
     return subject, body
 
 
-def send_sms_twilio(cfg, recipient: str, text: str) -> str:
-    sid = cfg["TWILIO_ACCOUNT_SID"]
-    token = cfg["TWILIO_AUTH_TOKEN"]
-    from_num = cfg["TWILIO_FROM_NUMBER"]
+def _post_twilio_message(sid: str, token: str, recipient: str, from_num: str, body_text: str) -> dict:
     url = f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json"
     form_data = urllib.parse.urlencode(
-        {"To": recipient, "From": from_num, "Body": text}
+        {"To": recipient, "From": from_num, "Body": body_text}
     ).encode("utf-8")
     auth_bytes = base64.b64encode(f"{sid}:{token}".encode("utf-8")).decode("ascii")
     req = urllib.request.Request(
@@ -96,15 +105,38 @@ def send_sms_twilio(cfg, recipient: str, text: str) -> str:
         },
         method="POST",
     )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        body = resp.read().decode("utf-8", errors="replace")
+        if resp.status not in (200, 201):
+            raise RuntimeError(f"Twilio HTTP {resp.status}: {body[:180]}")
+        return json.loads(body) if body else {}
+
+
+def send_sms_twilio(cfg, recipient: str, text: str) -> str:
+    sid = cfg["TWILIO_ACCOUNT_SID"]
+    token = cfg["TWILIO_AUTH_TOKEN"]
+    from_num = cfg["TWILIO_FROM_NUMBER"]
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            body = resp.read().decode("utf-8", errors="replace")
-            if resp.status not in (200, 201):
-                raise RuntimeError(f"Twilio HTTP {resp.status}: {body[:180]}")
-            parsed = json.loads(body) if body else {}
-            return f"Twilio SID={parsed.get('sid', 'accepted')}"
+        parsed = _post_twilio_message(sid, token, recipient, from_num, text)
+        return f"Twilio SID={parsed.get('sid', 'accepted')}"
     except urllib.error.HTTPError as err:
         err_body = err.read().decode("utf-8", errors="replace")
+        # Twilio One Console Free Trial blocks custom SMS bodies with error 572006;
+        # fall back to predefined alert template if enabled so an SMS notification still delivers.
+        if (
+            err.code == 400
+            and "572006" in err_body
+            and cfg.get("TWILIO_TRIAL_TEMPLATE_FALLBACK", True)
+        ):
+            try:
+                parsed = _post_twilio_message(sid, token, recipient, from_num, "sms_internal_alerts")
+                return (
+                    f"Twilio Trial Template (sms_internal_alerts) SID={parsed.get('sid', 'accepted')} "
+                    "[custom GPS body blocked by Twilio Trial 572006]"
+                )
+            except urllib.error.HTTPError as fb_err:
+                fb_body = fb_err.read().decode("utf-8", errors="replace")
+                raise RuntimeError(f"Twilio HTTP {fb_err.code}: {fb_body[:180]}") from fb_err
         raise RuntimeError(f"Twilio HTTP {err.code}: {err_body[:180]}") from err
 
 
@@ -166,6 +198,106 @@ def send_email_smtp(cfg, recipient: str, subject: str, body_text: str) -> str:
     if refused:
         raise RuntimeError(f"SMTP refused recipients: {list(refused.keys())}")
     return "SMTP accepted"
+
+
+def send_email_webhook(cfg, recipient: str, subject: str, body_text: str) -> str:
+    payload = json.dumps(
+        {
+            "to": recipient,
+            "subject": subject,
+            "body": body_text,
+            "secret": cfg.get("EMAIL_WEBHOOK_SECRET", ""),
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        cfg["EMAIL_WEBHOOK_URL"],
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+            if resp.status not in (200, 201, 202):
+                raise RuntimeError(f"Email Webhook HTTP {resp.status}: {body[:180]}")
+            try:
+                parsed = json.loads(body)
+                if parsed.get("ok") is False:
+                    raise RuntimeError(f"Email Webhook error: {parsed.get('error', body[:160])}")
+            except ValueError:
+                pass
+            return "Email Webhook accepted"
+    except urllib.error.HTTPError as err:
+        err_body = err.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Email Webhook HTTP {err.code}: {err_body[:180]}") from err
+
+
+def send_email_resend(cfg, recipient: str, subject: str, body_text: str) -> str:
+    recipients = [r.strip() for r in recipient.split(",") if r.strip()]
+    sender = cfg.get("ALERT_EMAIL_FROM") or "DuoGuard Security <onboarding@resend.dev>"
+    payload = json.dumps(
+        {"from": sender, "to": recipients, "subject": subject, "text": body_text}
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.resend.com/emails",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {cfg['RESEND_API_KEY']}",
+            "Content-Type": "application/json",
+            "User-Agent": "DuoGuard-Backend/2.1",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+            parsed = json.loads(body) if body else {}
+            return f"Resend ID={parsed.get('id', 'accepted')}"
+    except urllib.error.HTTPError as err:
+        err_body = err.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Resend HTTP {err.code}: {err_body[:180]}") from err
+
+
+def send_email_brevo(cfg, recipient: str, subject: str, body_text: str) -> str:
+    recipients = [{"email": r.strip()} for r in recipient.split(",") if r.strip()]
+    sender_email = cfg.get("ALERT_EMAIL_FROM") or cfg.get("SMTP_USERNAME")
+    payload = json.dumps(
+        {
+            "sender": {"name": "DuoGuard Security", "email": sender_email},
+            "to": recipients,
+            "subject": subject,
+            "textContent": body_text,
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.brevo.com/v3/smtp/email",
+        data=payload,
+        headers={
+            "api-key": cfg["BREVO_API_KEY"],
+            "Content-Type": "application/json",
+            "accept": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+            parsed = json.loads(body) if body else {}
+            return f"Brevo messageId={parsed.get('messageId', 'accepted')}"
+    except urllib.error.HTTPError as err:
+        err_body = err.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Brevo HTTP {err.code}: {err_body[:180]}") from err
+
+
+def send_email_configured(cfg, recipient: str, subject: str, body_text: str) -> str:
+    _, provider = is_email_configured(cfg)
+    if provider == "email_webhook":
+        return send_email_webhook(cfg, recipient, subject, body_text)
+    if provider == "resend":
+        return send_email_resend(cfg, recipient, subject, body_text)
+    if provider == "brevo":
+        return send_email_brevo(cfg, recipient, subject, body_text)
+    return send_email_smtp(cfg, recipient, subject, body_text)
 
 
 def _attempt_with_retry(fn, max_attempts: int = 2) -> tuple[str, int, str]:
@@ -231,18 +363,19 @@ def execute_duress_notifications(app, info: dict) -> dict:
         results["sms"] = {"status": sms_status, "detail": sms_resp}
 
         # 2. Email Channel
+        email_ok, email_provider = is_email_configured(cfg)
         if not email_enabled:
             em_status, em_attempts, em_resp = "FAILED", 0, "Email disabled in system settings"
-        elif not is_smtp_configured(cfg):
+        elif not email_ok:
             em_status, em_attempts, em_resp = (
                 "FAILED",
                 0,
-                "SMTP credentials not configured in environment",
+                "Email provider (EMAIL_WEBHOOK_URL / RESEND_API_KEY / SMTP) not configured in environment",
             )
         else:
             subject, body = format_email_message(info)
             em_status, em_attempts, em_resp = _attempt_with_retry(
-                lambda: send_email_smtp(cfg, email_to, subject, body)
+                lambda: send_email_configured(cfg, email_to, subject, body)
             )
 
         db.add(
@@ -250,7 +383,7 @@ def execute_duress_notifications(app, info: dict) -> dict:
                 incident_id=incident_id,
                 channel="EMAIL",
                 recipient=email_to,
-                provider="smtp",
+                provider=email_provider,
                 attempt_count=em_attempts,
                 status=em_status,
                 provider_response=em_resp,

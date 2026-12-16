@@ -55,7 +55,17 @@ services:
         sync: false
       - key: TWILIO_FROM_NUMBER
         sync: false
+      - key: TWILIO_TRIAL_TEMPLATE_FALLBACK
+        value: "true"
       - key: FAST2SMS_API_KEY
+        sync: false
+      - key: EMAIL_WEBHOOK_URL
+        sync: false
+      - key: EMAIL_WEBHOOK_SECRET
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: BREVO_API_KEY
         sync: false
       - key: SMTP_HOST
         value: smtp.gmail.com

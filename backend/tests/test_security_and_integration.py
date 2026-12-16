@@ -356,6 +356,79 @@ def test_settings_test_alerts_endpoint(tmp_path):
         assert body["email"]["status"] in ("DELIVERED", "FAILED")
 
 
+def test_twilio_572006_fallback_and_https_email_webhook(tmp_path, monkeypatch):
+    """Verify Twilio Trial 572006 fallback and HTTPS Email Webhook delivery on Render Free Tier."""
+    import io
+    import urllib.error
+    from backend.services import notification_service
+
+    sent_requests = []
+
+    class FakeResp:
+        def __init__(self, status, body_bytes):
+            self.status = status
+            self._body = body_bytes
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return self._body
+
+    def fake_urlopen(req, timeout=10):
+        raw = req.data.decode("utf-8") if req.data else ""
+        sent_requests.append({"url": req.full_url, "body": raw})
+        if "api.twilio.com" in req.full_url:
+            if "Body=sms_internal_alerts" in raw:
+                return FakeResp(201, b'{"sid": "SM_TRIAL_OK"}')
+            raise urllib.error.HTTPError(
+                req.full_url,
+                400,
+                "Bad Request",
+                None,
+                io.BytesIO(b'{"code":572006,"message":"Trial accounts can only use predefined SMS templates."}'),
+            )
+        if "script.google.com" in req.full_url:
+            return FakeResp(200, b'{"ok": true}')
+        raise AssertionError(f"Unexpected URL: {req.full_url}")
+
+    monkeypatch.setattr(notification_service.urllib.request, "urlopen", fake_urlopen)
+
+    app = create_app(
+        {
+            "TESTING": True,
+            "TESTING_DISABLE_RATE_LIMIT": True,
+            "REQUIRE_ADMIN_LOGIN": False,
+            "SECRET_KEY": "test-secret",
+            "DEFAULT_DEVICE_ID": "duoguard-locker-01",
+            "DEFAULT_DEVICE_SECRET": "test-dev-sec",
+            "SMS_PROVIDER": "twilio",
+            "TWILIO_ACCOUNT_SID": "AC_TEST",
+            "TWILIO_AUTH_TOKEN": "tok_test",
+            "TWILIO_FROM_NUMBER": "+17372508034",
+            "TWILIO_TRIAL_TEMPLATE_FALLBACK": True,
+            "EMAIL_WEBHOOK_URL": "https://script.google.com/macros/s/demo/exec",
+            "EMAIL_WEBHOOK_SECRET": "sec123",
+            "DATABASE_URL": f"sqlite:///{(tmp_path / 'https_alerts.db').as_posix()}",
+        }
+    )
+
+    with app.test_client() as c:
+        s_res = c.get("/api/settings").get_json()
+        assert s_res["providers"]["smtp_configured"] is True
+        assert s_res["providers"]["email_provider"] == "email_webhook"
+
+        t_res = c.post("/api/settings/test-alerts", json={}).get_json()
+        assert t_res["sms"]["status"] == "DELIVERED"
+        assert "sms_internal_alerts" in t_res["sms"]["detail"]
+        assert t_res["email"]["status"] == "DELIVERED"
+        assert any("script.google.com" in r["url"] for r in sent_requests)
+
+
+
 
 
 

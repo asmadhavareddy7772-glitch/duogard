@@ -20,9 +20,9 @@ from backend.services.location_service import is_valid_coordinates
 from backend.services.notification_service import (
     format_email_message,
     format_sms_message,
+    is_email_configured,
     is_sms_configured,
-    is_smtp_configured,
-    send_email_smtp,
+    send_email_configured,
     send_sms_fast2sms,
     send_sms_twilio,
 )
@@ -354,12 +354,14 @@ def list_audit_logs():
 @dashboard_bp.get("/settings")
 @require_roles("SUPER_ADMIN")
 def get_settings():
+    cfg = current_app.config
     db = get_db_session()
     settings = {s.key: s.value for s in db.scalars(select(SystemSetting)).all()}
     dev = db.scalar(
-        select(Device).where(Device.device_id == current_app.config["DEFAULT_DEVICE_ID"])
+        select(Device).where(Device.device_id == cfg["DEFAULT_DEVICE_ID"])
     )
-    sms_ok, sms_provider = is_sms_configured(current_app.config)
+    sms_ok, sms_provider = is_sms_configured(cfg)
+    email_ok, email_provider = is_email_configured(cfg)
     return jsonify(
         {
             "settings": settings,
@@ -373,7 +375,8 @@ def get_settings():
             "providers": {
                 "sms_configured": sms_ok,
                 "sms_provider": sms_provider,
-                "smtp_configured": is_smtp_configured(current_app.config),
+                "smtp_configured": email_ok,
+                "email_provider": email_provider,
             },
         }
     )
@@ -481,12 +484,13 @@ def test_alert_channels():
         except Exception as exc:
             sms_res = {"status": "FAILED", "detail": f"{type(exc).__name__}: {str(exc)[:220]}"}
 
-    if not is_smtp_configured(cfg):
-        email_res = {"status": "FAILED", "detail": "Missing SMTP_USERNAME / SMTP_PASSWORD in environment variables."}
+    email_ok, _ = is_email_configured(cfg)
+    if not email_ok:
+        email_res = {"status": "FAILED", "detail": "Missing EMAIL_WEBHOOK_URL / RESEND_API_KEY / SMTP credentials in environment variables."}
     else:
         try:
             subj, body = format_email_message(info)
-            detail = send_email_smtp(cfg, email_to, subj, body)
+            detail = send_email_configured(cfg, email_to, subj, body)
             email_res = {"status": "DELIVERED", "detail": detail}
         except Exception as exc:
             email_res = {"status": "FAILED", "detail": f"{type(exc).__name__}: {str(exc)[:220]}"}

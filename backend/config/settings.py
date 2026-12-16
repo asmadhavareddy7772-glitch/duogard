@@ -89,9 +89,14 @@ class Settings:
     TWILIO_ACCOUNT_SID = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
     TWILIO_AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
     TWILIO_FROM_NUMBER = os.getenv("TWILIO_FROM_NUMBER", "").strip()
+    TWILIO_TRIAL_TEMPLATE_FALLBACK = os.getenv("TWILIO_TRIAL_TEMPLATE_FALLBACK", "true").lower() == "true"
     FAST2SMS_API_KEY = os.getenv("FAST2SMS_API_KEY", "").strip()
 
-    # Email SMTP
+    # Email Delivery (HTTPS Webhook / Resend / Brevo for Render Free Tier, or SMTP locally)
+    EMAIL_WEBHOOK_URL = os.getenv("EMAIL_WEBHOOK_URL", "").strip()
+    EMAIL_WEBHOOK_SECRET = os.getenv("EMAIL_WEBHOOK_SECRET", "").strip()
+    RESEND_API_KEY = os.getenv("RESEND_API_KEY", "").strip()
+    BREVO_API_KEY = os.getenv("BREVO_API_KEY", "").strip()
     SMTP_HOST = os.getenv("SMTP_HOST", "smtp.gmail.com").strip()
     SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
     SMTP_USE_TLS = os.getenv("SMTP_USE_TLS", "true").lower() == "true"
